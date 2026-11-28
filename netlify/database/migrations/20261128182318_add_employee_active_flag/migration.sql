@@ -1,0 +1,1 @@
+ALTER TABLE "employees" ADD COLUMN "active" boolean DEFAULT true NOT NULL;

@@ -1,39 +1,79 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowLeft, Check, ChevronRight, Download, Plus, Undo2, Users } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight, Download, Users } from 'lucide-react'
 import { api, download, timeZone } from '../lib/api.js'
-import { entryMinutes, periodEnd } from '../lib/periods.js'
-import { displayName, formatHours, formatTime } from '../lib/format.js'
-import { EntryDialog, EntryList, ErrorBanner, PeriodNav, StatusPill, currentPeriod, useNow } from './ui.jsx'
+import { payrollForWeek, shiftPayroll } from '../lib/calendar.js'
+import { payrollTotals } from '../lib/pay.js'
+import {
+  displayName, formatFte, formatHours, formatLongDate, formatMoney, formatRange, formatSalary, formatShortDate,
+} from '../lib/format.js'
+import Timecard from './Timecard.jsx'
+import { ErrorBanner, StatusPill, currentPayroll, currentWeek } from './ui.jsx'
 
-function StaffDetail({ employeeId, period, onBack, onChanged }) {
-  const [data, setData] = useState(null)
-  const [note, setNote] = useState('')
-  const [dialog, setDialog] = useState(null)
-  const [error, setError] = useState('')
+function PayrollNav({ payDate, data, onChange }) {
+  const isCurrent = payDate === currentPayroll()
+  const latest = payrollForWeek(currentWeek())
+  return (
+    <div className="period-nav">
+      <button type="button" className="icon-button" onClick={() => onChange(shiftPayroll(payDate, -1))} aria-label="Previous payroll">
+        <ChevronLeft size={19} aria-hidden="true" />
+      </button>
+      <div className="period-nav-label">
+        <span className="eyebrow">{isCurrent ? 'Next payroll' : 'Payroll'}</span>
+        <strong>{formatLongDate(payDate)}</strong>
+        <span className="period-payday">
+          {data ? `${data.weeks.length} weeks · ${formatRange(data.weeks[0].weekStart, data.weeks[data.weeks.length - 1].weekEnd)}` : ' '}
+        </span>
+      </div>
+      <button
+        type="button" className="icon-button" onClick={() => onChange(shiftPayroll(payDate, 1))} aria-label="Next payroll"
+        disabled={payDate >= latest}
+      >
+        <ChevronRight size={19} aria-hidden="true" />
+      </button>
+      {!isCurrent && (
+        <button type="button" className="text-button period-today" onClick={() => onChange(currentPayroll())}>Next payroll</button>
+      )}
+    </div>
+  )
+}
+
+/** Combined status of every week in the payroll for one person. */
+function payrollStatus(weeks) {
+  const cards = weeks.map((w) => w.timecard)
+  const approved = cards.filter((c) => c?.status === 'approved').length
+  if (approved === cards.length) return { key: 'approved', status: 'approved', label: 'Approved' }
+  if (cards.some((c) => c?.status === 'submitted')) return { key: 'submitted', status: 'submitted', label: 'Needs review' }
+  if (cards.some((c) => c?.status === 'returned')) return { key: 'open', status: 'returned', label: 'Returned' }
+  if (approved) return { key: 'open', status: 'open', label: `${approved} of ${cards.length} approved` }
+  return { key: 'open', status: 'open', label: 'Not submitted' }
+}
+
+function PaySettings({ employee, onSaved }) {
+  const [salary, setSalary] = useState(employee.annualSalary ?? '')
+  const [fte, setFte] = useState(String(Math.round(Number(employee.fte ?? 1) * 10000) / 100))
   const [busy, setBusy] = useState(false)
-  const hasOpen = Boolean(data?.entries.some((e) => !e.clockOut))
-  const now = useNow(hasOpen)
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(false)
 
-  const load = useCallback(async () => {
-    try {
-      setData(await api('GET', `/api/admin/employee?employee=${encodeURIComponent(employeeId)}&period=${period}`))
-    } catch (err) {
-      setError(err.message)
-    }
-  }, [employeeId, period])
+  useEffect(() => {
+    setSalary(employee.annualSalary ?? '')
+    setFte(String(Math.round(Number(employee.fte ?? 1) * 10000) / 100))
+  }, [employee.annualSalary, employee.fte])
 
-  useEffect(() => { load() }, [load])
+  const changed = String(salary) !== String(employee.annualSalary ?? '') || Number(fte) / 100 !== Number(employee.fte ?? 1)
 
-  async function refresh() { await load(); onChanged() }
-
-  async function review(action) {
-    if (action === 'return' && !note.trim() && !window.confirm('Return this timecard without a note?')) return
+  async function save(event) {
+    event.preventDefault()
     setBusy(true)
     setError('')
+    setSaved(false)
     try {
-      await api('POST', '/api/admin/review', { employeeId, period, action, note })
-      setNote('')
-      await refresh()
+      await api('PATCH', `/admin-api/employees/${encodeURIComponent(employee.id)}`, {
+        annualSalary: salary === '' ? null : Number(salary),
+        fte: Number(fte) / 100,
+      })
+      setSaved(true)
+      await onSaved()
     } catch (err) {
       setError(err.message)
     } finally {
@@ -41,88 +81,56 @@ function StaffDetail({ employeeId, period, onBack, onChanged }) {
     }
   }
 
-  async function saveEntry(values) {
-    if (dialog.entry) await api('PATCH', `/api/entries/${dialog.entry.id}`, values)
-    else await api('POST', '/api/entries', { ...values, employeeId })
-    setDialog(null)
-    await refresh()
-  }
+  return (
+    <form className="pay-settings" onSubmit={save}>
+      <label className="stack-field">
+        <span>Annual salary</span>
+        <span className="affix-input">
+          <span aria-hidden="true">$</span>
+          <input type="number" inputMode="decimal" min="0" step="0.01" value={salary} placeholder="e.g. 40560" onChange={(e) => { setSalary(e.target.value); setSaved(false) }} />
+        </span>
+      </label>
+      <label className="stack-field">
+        <span>FTE</span>
+        <span className="affix-input">
+          <input type="number" inputMode="decimal" min="1" max="150" step="0.1" value={fte} onChange={(e) => { setFte(e.target.value); setSaved(false) }} />
+          <span aria-hidden="true">%</span>
+        </span>
+      </label>
+      <button type="submit" className="secondary-button" disabled={busy || !changed}>{busy ? 'Saving…' : 'Save pay setup'}</button>
+      {saved && !changed && <span className="action-hint">Saved.</span>}
+      <ErrorBanner message={error} onDismiss={() => setError('')} />
+    </form>
+  )
+}
 
-  async function deleteEntry(entry) {
-    if (!window.confirm(`Delete the entry starting ${formatTime(entry.clockIn)}?`)) return
-    try { await api('DELETE', `/api/entries/${entry.id}`); await refresh() } catch (err) { setError(err.message) }
-  }
-
-  const timecard = data?.timecard
-  const total = data ? data.entries.reduce((sum, e) => sum + entryMinutes(e, now), 0) : 0
+function StaffDetail({ employee, firstWeek, onBack, onChanged }) {
+  const [weekStart, setWeekStart] = useState(firstWeek)
+  const [reloadKey, setReloadKey] = useState(0)
 
   return (
-    <section className="panel">
-      <div className="panel-heading detail-heading">
-        <button type="button" className="text-button" onClick={onBack}><ArrowLeft size={16} aria-hidden="true" /> All staff</button>
-      </div>
-      {!data ? (
-        error ? <ErrorBanner message={error} /> : <p className="muted-line">Loading…</p>
-      ) : (
-        <>
-          <div className="period-summary">
-            <div>
-              <span className="eyebrow">{data.employee.email}</span>
-              <h2 className="detail-name">{displayName(data.employee)}</h2>
-            </div>
-            <div className="period-summary-status">
-              <strong className="big-number">{formatHours(total)}<small> hrs</small></strong>
-              <StatusPill timecard={timecard} />
-            </div>
+    <div className="staff-detail">
+      <section className="panel">
+        <div className="detail-heading">
+          <button type="button" className="text-button" onClick={onBack}><ArrowLeft size={16} aria-hidden="true" /> All staff</button>
+        </div>
+        <div className="detail-person">
+          <div>
+            <span className="eyebrow">{employee.email}</span>
+            <h2 className="detail-name">{displayName(employee)}</h2>
           </div>
-
-          {timecard && (
-            <p className="review-meta">
-              Submitted {new Date(timecard.submittedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
-              {timecard.reviewedBy && ` · ${timecard.status === 'approved' ? 'Approved' : 'Returned'} by ${timecard.reviewedBy}`}
-              {timecard.reviewNote && ` · “${timecard.reviewNote}”`}
-            </p>
-          )}
-
-          <ErrorBanner message={error} onDismiss={() => setError('')} />
-
-          {timecard && timecard.status !== 'returned' && (
-            <div className="review-box">
-              <label className="stack-field">
-                <span>Note to staff member (optional)</span>
-                <input type="text" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Please add Tuesday’s staff meeting" />
-              </label>
-              <div className="panel-actions">
-                {timecard.status === 'submitted' && (
-                  <button type="button" className="primary-button compact" disabled={busy || hasOpen} onClick={() => review('approve')}>
-                    <Check size={16} aria-hidden="true" /> Approve
-                  </button>
-                )}
-                <button type="button" className="secondary-button" disabled={busy} onClick={() => review('return')}>
-                  <Undo2 size={16} aria-hidden="true" /> {timecard.status === 'approved' ? 'Reopen for changes' : 'Return for changes'}
-                </button>
-              </div>
-            </div>
-          )}
-          {!timecard && <p className="muted-line">This timecard hasn’t been submitted yet.</p>}
-
-          <div className="panel-actions">
-            <button type="button" className="secondary-button" onClick={() => setDialog({})}>
-              <Plus size={17} aria-hidden="true" /> Add entry for {displayName(data.employee).split(' ')[0]}
-            </button>
-          </div>
-
-          {data.entries.length ? (
-            <EntryList entries={data.entries} now={now} locked={false} onEdit={(entry) => setDialog({ entry })} onDelete={deleteEntry} />
-          ) : (
-            <p className="muted-line">No entries in this pay period.</p>
-          )}
-        </>
-      )}
-      {dialog && (
-        <EntryDialog entry={dialog.entry} defaultDate={period} onSave={saveEntry} onClose={() => setDialog(null)} />
-      )}
-    </section>
+          <PaySettings employee={employee} onSaved={async () => { await onChanged(); setReloadKey((k) => k + 1) }} />
+        </div>
+      </section>
+      <Timecard
+        employeeId={employee.id}
+        adminMode
+        weekStart={weekStart}
+        onWeekChange={setWeekStart}
+        reloadKey={reloadKey}
+        onChanged={onChanged}
+      />
+    </div>
   )
 }
 
@@ -134,7 +142,7 @@ const FILTERS = [
 ]
 
 export default function AdminView() {
-  const [period, setPeriod] = useState(currentPeriod())
+  const [payDate, setPayDate] = useState(currentPayroll())
   const [data, setData] = useState(null)
   const [selected, setSelected] = useState(null)
   const [filter, setFilter] = useState('all')
@@ -142,56 +150,64 @@ export default function AdminView() {
 
   const load = useCallback(async () => {
     try {
-      setData(await api('GET', `/api/admin/summary?period=${period}`))
+      setData(await api('GET', `/api/admin/payroll?date=${payDate}`))
     } catch (err) {
       setError(err.message)
     }
-  }, [period])
+  }, [payDate])
 
   useEffect(() => { setData(null); load() }, [load])
 
   async function exportCsv() {
     try {
-      await download(`/api/admin/export?period=${period}&tz=${encodeURIComponent(timeZone)}`, `timecards-${period}-to-${periodEnd(period)}.csv`)
+      await download(`/api/admin/export?date=${payDate}&tz=${encodeURIComponent(timeZone)}`, `payroll-${payDate}.csv`)
     } catch (err) {
       setError(err.message)
     }
   }
 
-  const rows = data?.rows ?? []
+  const rows = (data?.payDate === payDate ? data.rows : []).map((row) => ({
+    ...row,
+    totals: payrollTotals(row.weeks.map((w) => w.minutes), row.employee),
+    status: payrollStatus(row.weeks),
+  }))
   const counts = {
-    submitted: rows.filter((r) => r.timecard?.status === 'submitted').length,
-    approved: rows.filter((r) => r.timecard?.status === 'approved').length,
-    open: rows.filter((r) => !r.timecard || r.timecard.status === 'returned').length,
+    submitted: rows.filter((r) => r.status.key === 'submitted').length,
+    approved: rows.filter((r) => r.status.key === 'approved').length,
+    open: rows.filter((r) => r.status.key === 'open').length,
   }
-  const totalMinutes = rows.reduce((sum, r) => sum + r.totalMinutes, 0)
-  const visible = rows.filter((r) => {
-    if (filter === 'all') return true
-    if (filter === 'open') return !r.timecard || r.timecard.status === 'returned'
-    return r.timecard?.status === filter
-  })
+  const sum = (key) => rows.reduce((total, r) => total + (r.totals[key] ?? 0), 0)
+  const visible = rows.filter((r) => filter === 'all' || r.status.key === filter)
+  const selectedRow = rows.find((r) => r.employee.id === selected)
 
   return (
     <div className="admin-view">
       <section className="panel">
         <div className="panel-heading admin-heading">
-          <PeriodNav period={period} onChange={(p) => { setPeriod(p); setSelected(null) }} />
+          <PayrollNav payDate={payDate} data={data?.payDate === payDate ? data : null} onChange={(p) => { setPayDate(p); setSelected(null) }} />
           <button type="button" className="secondary-button" onClick={exportCsv} disabled={!rows.length}>
-            <Download size={16} aria-hidden="true" /> Export CSV
+            <Download size={16} aria-hidden="true" /> Export payroll CSV
           </button>
         </div>
         <dl className="stat-row">
-          <div><dt>Staff</dt><dd>{rows.length}</dd></div>
           <div><dt>Needs review</dt><dd>{counts.submitted}</dd></div>
-          <div><dt>Approved</dt><dd>{counts.approved}</dd></div>
-          <div><dt>Total hours</dt><dd>{formatHours(totalMinutes)}</dd></div>
+          <div><dt>Total hours</dt><dd>{sum('totalHours').toFixed(2)}</dd></div>
+          <div><dt>Overtime hours</dt><dd>{sum('overtimeHours').toFixed(2)}</dd></div>
+          <div><dt>Overtime pay</dt><dd>{formatMoney(sum('overtimePay'))}</dd></div>
+          <div><dt>Total gross</dt><dd>{formatMoney(sum('grossPay'))}</dd></div>
         </dl>
       </section>
 
       <ErrorBanner message={error} onDismiss={() => setError('')} />
 
-      {selected ? (
-        <StaffDetail employeeId={selected} period={period} onBack={() => setSelected(null)} onChanged={load} />
+      {selectedRow ? (
+        <StaffDetail
+          key={`${selectedRow.employee.id}-${payDate}`}
+          employee={selectedRow.employee}
+          firstWeek={data.weeks[0].weekStart}
+          onBack={() => setSelected(null)}
+          onChanged={load}
+        />
       ) : (
         <section className="panel">
           <div className="filter-row" role="group" aria-label="Filter staff">
@@ -202,23 +218,59 @@ export default function AdminView() {
             ))}
           </div>
           {!data ? (
-            <p className="muted-line">Loading staff…</p>
+            <p className="muted-line">Loading payroll…</p>
           ) : visible.length ? (
-            <ul className="staff-list">
-              {visible.map((row) => (
-                <li key={row.employee.id}>
-                  <button type="button" className="staff-row" onClick={() => setSelected(row.employee.id)}>
-                    <span className="staff-name">
-                      <strong>{displayName(row.employee)}{row.clockedIn && <span className="live-dot" title="Clocked in now" aria-label="Clocked in now" />}</strong>
-                      <small>{row.employee.email}</small>
-                    </span>
-                    <span className="staff-hours">{formatHours(row.totalMinutes)}<small>hrs</small></span>
-                    <StatusPill timecard={row.timecard} />
-                    <ChevronRight size={18} aria-hidden="true" className="staff-chevron" />
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <div className="payroll-table-wrap">
+              <table className="payroll-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Employee</th>
+                    {data.weeks.map((w, i) => (
+                      <th key={w.weekStart} scope="col" className="num">Week {i + 1}<small>{formatShortDate(w.weekStart)}</small></th>
+                    ))}
+                    <th scope="col" className="num">Total</th>
+                    <th scope="col" className="num">Regular</th>
+                    <th scope="col" className="num">OT @ 1.5</th>
+                    <th scope="col" className="num">Salary<small>FTE</small></th>
+                    <th scope="col" className="num">Hourly</th>
+                    <th scope="col" className="num">Regular pay</th>
+                    <th scope="col" className="num">OT pay</th>
+                    <th scope="col" className="num">Total gross</th>
+                    <th scope="col">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map((row) => {
+                    const t = row.totals
+                    return (
+                      <tr key={row.employee.id}>
+                        <th scope="row">
+                          <button type="button" className="staff-link" onClick={() => setSelected(row.employee.id)}>
+                            <strong>{displayName(row.employee)}{row.clockedIn && <span className="live-dot" title="Clocked in now" aria-label="Clocked in now" />}</strong>
+                            <small>{row.employee.email}</small>
+                          </button>
+                        </th>
+                        {row.weeks.map((w, i) => (
+                          <td key={w.weekStart} className={`num ${t.overtimeByWeek[i] > 0 ? 'has-overtime' : ''}`}>
+                            {formatHours(t.weekHours[i])}
+                            <small><StatusDot timecard={w.timecard} /></small>
+                          </td>
+                        ))}
+                        <td className="num strong">{formatHours(t.totalHours)}</td>
+                        <td className="num">{formatHours(t.regularHours)}</td>
+                        <td className={`num ${t.overtimeHours > 0 ? 'has-overtime' : ''}`}>{formatHours(t.overtimeHours)}</td>
+                        <td className="num">{formatSalary(t.annualSalary)}<small>{t.hasSalary ? formatFte(t.fte) : 'Not set'}</small></td>
+                        <td className="num">{formatMoney(t.hourlyRate)}</td>
+                        <td className="num">{formatMoney(t.regularPay)}</td>
+                        <td className="num">{formatMoney(t.overtimePay)}</td>
+                        <td className="num strong">{formatMoney(t.grossPay)}</td>
+                        <td><StatusPill timecard={{ status: row.status.status }} label={row.status.label} /></td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
           ) : (
             <div className="empty-state">
               <div className="empty-icon"><Users size={26} aria-hidden="true" /></div>
@@ -230,4 +282,9 @@ export default function AdminView() {
       )}
     </div>
   )
+}
+
+function StatusDot({ timecard }) {
+  const label = timecard ? { submitted: 'Submitted', approved: 'Approved', returned: 'Returned' }[timecard.status] : 'Not submitted'
+  return <span className={`status-text status-text-${timecard?.status ?? 'open'}`}>{label}</span>
 }

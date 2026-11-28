@@ -1,116 +1,51 @@
 import type { Config, Context } from "@netlify/server";
-import { and, asc, eq, gte, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import { db } from "../../db/index.ts";
-import { employees, timecards, timeEntries } from "../../db/schema.ts";
+import { employees, holidays, timeEntries, weeklyTimecards } from "../../db/schema.ts";
 import {
+  addDays,
   entryMinutes,
-  isPeriodStart,
+  isPayrollDate,
   isValidTimeZone,
+  isWeekStart,
   localDate,
-  periodEnd,
-  periodStartFor,
-} from "../../src/lib/periods.js";
+  parseDate,
+  payrollCutoff,
+  payrollForWeek,
+  weekEnd,
+  weekStartFor,
+  weeksForPayroll,
+} from "../../src/lib/calendar.js";
+import { payrollTotals } from "../../src/lib/pay.js";
+import { type AuthUser, HttpError, authenticate, handleError, json, readBody, requireAdmin, upsertEmployee } from "../shared/auth.ts";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-class HttpError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-
-const json = (data: unknown, status = 200) =>
-  Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
-
 const MAX_SHIFT_MINUTES = 24 * 60;
 const MAX_NOTE_LENGTH = 500;
+// The timecard has three In/Out rows per day, like the spreadsheet. Older data may have a few more.
+const MAX_ENTRIES_PER_DAY = 6;
 const LOCKED_STATUSES = ["submitted", "approved"];
 
-type AuthUser = { id: string; email: string; name: string | null; isAdmin: boolean };
-
 type Entry = typeof timeEntries.$inferSelect;
-
-function readCookie(req: Request, name: string) {
-  const header = req.headers.get("cookie") ?? "";
-  for (const part of header.split(";")) {
-    const [key, ...rest] = part.trim().split("=");
-    if (key === name) return decodeURIComponent(rest.join("="));
-  }
-  return null;
-}
-
-// Short-lived cache so each request doesn't round-trip to Identity.
-const authCache = new Map<string, { user: AuthUser; expires: number }>();
-
-async function authenticate(req: Request, fresh = false): Promise<AuthUser> {
-  const header = req.headers.get("authorization");
-  const token = header?.startsWith("Bearer ") ? header.slice(7) : readCookie(req, "nf_jwt");
-  if (!token) throw new HttpError(401, "Please sign in.");
-
-  const cached = authCache.get(token);
-  if (!fresh && cached && cached.expires > Date.now()) return cached.user;
-
-  // Validate the token with the site's Netlify Identity instance.
-  const origin = new URL(req.url).origin;
-  const res = await fetch(`${origin}/.netlify/identity/user`, {
-    headers: { Authorization: `Bearer ${token}` },
-  }).catch(() => null);
-  if (!res || !res.ok) throw new HttpError(401, "Your session has expired. Please sign in again.");
-
-  const data = await res.json();
-  const roles: string[] = data?.app_metadata?.roles ?? [];
-  const user: AuthUser = {
-    id: String(data.id),
-    email: String(data.email),
-    name: data?.user_metadata?.full_name || null,
-    isAdmin: roles.includes("admin"),
-  };
-
-  // Staff accounts are invite-only. Reject accounts that were created by self sign-up.
-  if (!data?.invited_at && !user.isAdmin) {
-    throw new HttpError(403, "This account wasn't created from a school invitation. Please contact the school office.");
-  }
-
-  if (authCache.size > 500) authCache.clear();
-  authCache.set(token, { user, expires: Date.now() + 60_000 });
-  return user;
-}
-
-async function upsertEmployee(user: AuthUser) {
-  await db
-    .insert(employees)
-    .values({ id: user.id, email: user.email, fullName: user.name })
-    .onConflictDoUpdate({
-      target: employees.id,
-      set: { email: user.email, fullName: user.name, lastSeenAt: new Date() },
-    });
-}
-
-function requireAdmin(user: AuthUser) {
-  if (!user.isAdmin) throw new HttpError(403, "Administrator access is required.");
-}
+type Employee = typeof employees.$inferSelect;
+type WeeklyTimecard = typeof weeklyTimecards.$inferSelect;
 
 function timeZoneOf(req: Request) {
   const tz = req.headers.get("x-timezone");
   return isValidTimeZone(tz) ? (tz as string) : "UTC";
 }
 
-function requirePeriod(value: string | null) {
-  if (!value || !isPeriodStart(value)) throw new HttpError(400, "Choose a valid pay period.");
+function requireWeek(value: unknown) {
+  if (typeof value !== "string" || !isWeekStart(value)) throw new HttpError(400, "Choose a valid week (starting on a Sunday).");
   return value;
 }
 
-async function readBody(req: Request): Promise<Record<string, any>> {
-  try {
-    const body = await req.json();
-    return body && typeof body === "object" ? body : {};
-  } catch {
-    return {};
-  }
+function requirePayroll(value: unknown) {
+  if (typeof value !== "string" || !isPayrollDate(value)) throw new HttpError(400, "Choose a valid payroll date.");
+  return value;
 }
 
 function parseInstant(value: unknown, label: string) {
@@ -123,58 +58,42 @@ function cleanNote(value: unknown) {
   return typeof value === "string" ? value.trim().slice(0, MAX_NOTE_LENGTH) : "";
 }
 
-function cleanBreak(value: unknown) {
-  const minutes = Number(value ?? 0);
-  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 600) {
-    throw new HttpError(400, "Break must be between 0 and 600 minutes.");
-  }
-  return minutes;
+const publicEmployee = (person: Employee) => ({
+  id: person.id,
+  email: person.email,
+  fullName: person.fullName,
+  annualSalary: person.annualSalary,
+  fte: person.fte,
+  active: person.active,
+});
+
+/** The employee whose timecard a request is about: yourself, or anyone if you're an administrator. */
+async function resolveEmployee(user: AuthUser, requestedId: unknown) {
+  const id = typeof requestedId === "string" && requestedId ? requestedId : user.id;
+  if (id !== user.id) requireAdmin(user);
+  const [person] = await db.select().from(employees).where(eq(employees.id, id));
+  if (!person) throw new HttpError(404, "That staff member wasn't found.");
+  return person;
 }
 
-function validateShift(clockIn: Date, clockOut: Date, breakMinutes: number) {
-  const minutes = (clockOut.getTime() - clockIn.getTime()) / 60000;
-  if (minutes <= 0) throw new HttpError(400, "End time must be after start time.");
-  if (minutes > MAX_SHIFT_MINUTES) throw new HttpError(400, "A single entry can't be longer than 24 hours.");
-  if (breakMinutes >= minutes) throw new HttpError(400, "Break can't be as long as the shift.");
-  if (clockIn.getTime() > Date.now() + 5 * 60000) throw new HttpError(400, "Entries can't start in the future.");
-}
-
-async function getTimecard(employeeId: string, period: string) {
+async function getWeeklyTimecard(employeeId: string, weekStart: string) {
   const [card] = await db
     .select()
-    .from(timecards)
-    .where(and(eq(timecards.employeeId, employeeId), eq(timecards.periodStart, period)));
+    .from(weeklyTimecards)
+    .where(and(eq(weeklyTimecards.employeeId, employeeId), eq(weeklyTimecards.weekStart, weekStart)));
   return card ?? null;
 }
 
-async function assertPeriodOpen(employeeId: string, workDate: string) {
-  const period = periodStartFor(workDate)!;
-  const card = await getTimecard(employeeId, period);
+async function assertWeekOpen(employeeId: string, workDate: string) {
+  const card = await getWeeklyTimecard(employeeId, weekStartFor(workDate));
   if (card && LOCKED_STATUSES.includes(card.status)) {
     throw new HttpError(
       409,
       card.status === "approved"
-        ? "This pay period has been approved and can no longer be changed."
-        : "This timecard has been submitted. Withdraw it before making changes.",
+        ? "This week's timecard has been approved and can no longer be changed."
+        : "This week's timecard has been submitted. Withdraw it before making changes.",
     );
   }
-}
-
-async function overlaps(employeeId: string, clockIn: Date, clockOut: Date | null, ignoreId?: number) {
-  const end = clockOut ?? new Date("9999-12-31T00:00:00Z");
-  const rows = await db
-    .select({ id: timeEntries.id })
-    .from(timeEntries)
-    .where(
-      and(
-        eq(timeEntries.employeeId, employeeId),
-        sql`${timeEntries.clockIn} < ${end.toISOString()}::timestamptz`,
-        sql`coalesce(${timeEntries.clockOut}, now()) > ${clockIn.toISOString()}::timestamptz`,
-        ignoreId ? sql`${timeEntries.id} <> ${ignoreId}` : sql`true`,
-      ),
-    )
-    .limit(1);
-  return rows.length > 0;
 }
 
 async function getOpenEntry(employeeId: string) {
@@ -186,184 +105,240 @@ async function getOpenEntry(employeeId: string) {
   return entry ?? null;
 }
 
-async function entriesForPeriod(employeeId: string, period: string) {
+async function entriesBetween(employeeIds: string[] | null, from: string, to: string) {
   return db
     .select()
     .from(timeEntries)
     .where(
       and(
-        eq(timeEntries.employeeId, employeeId),
-        gte(timeEntries.workDate, period),
-        lte(timeEntries.workDate, periodEnd(period)),
+        employeeIds ? inArray(timeEntries.employeeId, employeeIds) : undefined,
+        gte(timeEntries.workDate, from),
+        lte(timeEntries.workDate, to),
       ),
     )
     .orderBy(asc(timeEntries.clockIn));
 }
 
-async function findEntry(id: number, user: AuthUser) {
-  const [entry] = await db.select().from(timeEntries).where(eq(timeEntries.id, id));
-  if (!entry || (entry.employeeId !== user.id && !user.isAdmin)) {
-    throw new HttpError(404, "That entry wasn't found.");
-  }
-  return entry;
+async function holidaysBetween(from: string, to: string) {
+  return db
+    .select()
+    .from(holidays)
+    .where(and(gte(holidays.day, from), lte(holidays.day, to)))
+    .orderBy(asc(holidays.day));
 }
 
-const totalMinutes = (entries: Entry[]) => entries.reduce((sum, e) => sum + entryMinutes(e), 0);
+const sumMinutes = (entries: Entry[]) => entries.reduce((sum, e) => sum + entryMinutes(e), 0);
+
+/** Hours and status for each week of a payroll, for one employee. */
+async function payrollFor(person: Employee, payDate: string) {
+  const weeks = weeksForPayroll(payDate);
+  const [entries, cards] = await Promise.all([
+    entriesBetween([person.id], weeks[0], weekEnd(weeks[weeks.length - 1])),
+    db
+      .select()
+      .from(weeklyTimecards)
+      .where(and(eq(weeklyTimecards.employeeId, person.id), inArray(weeklyTimecards.weekStart, weeks))),
+  ]);
+  return {
+    payDate,
+    cutoff: payrollCutoff(payDate),
+    weeks: weeks.map((start) => {
+      const mine = entries.filter((e) => e.workDate >= start && e.workDate <= weekEnd(start));
+      return {
+        weekStart: start,
+        weekEnd: weekEnd(start),
+        minutes: sumMinutes(mine),
+        timecard: cards.find((c) => c.weekStart === start) ?? null,
+      };
+    }),
+  };
+}
 
 // ---------------------------------------------------------------------------
-// Employee routes
+// Timecard routes (employees, and administrators acting on a staff member)
 // ---------------------------------------------------------------------------
 
 async function getMe(user: AuthUser) {
-  return json({ user, openEntry: await getOpenEntry(user.id) });
+  const [person] = await db.select().from(employees).where(eq(employees.id, user.id));
+  return json({ user, employee: person ? publicEmployee(person) : null, openEntry: await getOpenEntry(user.id) });
 }
 
-async function getMyPeriod(user: AuthUser, url: URL) {
-  const period = requirePeriod(url.searchParams.get("period"));
-  const [entries, timecard] = await Promise.all([entriesForPeriod(user.id, period), getTimecard(user.id, period)]);
-  return json({ period, periodEnd: periodEnd(period), entries, timecard });
+async function getWeek(user: AuthUser, url: URL) {
+  const weekStart = requireWeek(url.searchParams.get("start"));
+  const person = await resolveEmployee(user, url.searchParams.get("employee"));
+  const end = weekEnd(weekStart);
+  const [entries, timecard, days, payroll] = await Promise.all([
+    entriesBetween([person.id], weekStart, end),
+    getWeeklyTimecard(person.id, weekStart),
+    holidaysBetween(weekStart, end),
+    payrollFor(person, payrollForWeek(weekStart)),
+  ]);
+  return json({ employee: publicEmployee(person), weekStart, weekEnd: end, entries, timecard, holidays: days, payroll });
+}
+
+type IncomingEntry = { id: number | null; workDate: string; clockIn: Date; clockOut: Date; note: string };
+
+/**
+ * Saves a whole week of In/Out times at once, the way the spreadsheet is filled in.
+ * Entries in the week that aren't sent are deleted. A shift you're currently clocked in to is left alone.
+ */
+async function saveWeek(user: AuthUser, req: Request) {
+  const body = await readBody(req);
+  const weekStart = requireWeek(body.weekStart);
+  const end = weekEnd(weekStart);
+  const person = await resolveEmployee(user, body.employeeId);
+  const actingForOther = person.id !== user.id;
+  if (person.id.startsWith("pending:")) {
+    throw new HttpError(409, "Send this employee's invitation before entering time for them.");
+  }
+  const tz = timeZoneOf(req);
+  const today = localDate(new Date(), tz);
+
+  if (!user.isAdmin) await assertWeekOpen(person.id, weekStart);
+  if (!Array.isArray(body.entries) || body.entries.length > 7 * MAX_ENTRIES_PER_DAY) {
+    throw new HttpError(400, "Send the week's times as a list.");
+  }
+
+  const existing = await entriesBetween([person.id], addDays(weekStart, -1), addDays(end, 1));
+  const inWeek = existing.filter((e) => e.workDate >= weekStart && e.workDate <= end);
+  const open = existing.find((e) => !e.clockOut) ?? null;
+  const editable = new Map(inWeek.filter((e) => e.clockOut).map((e) => [e.id, e]));
+
+  const incoming: IncomingEntry[] = body.entries.map((raw: any) => {
+    const workDate = typeof raw?.workDate === "string" && parseDate(raw.workDate) ? raw.workDate : null;
+    if (!workDate || workDate < weekStart || workDate > end) throw new HttpError(400, "Every time must be inside this week.");
+    if (workDate > today) throw new HttpError(400, "You can't enter time for a day that hasn't happened yet.");
+    const clockIn = parseInstant(raw.clockIn, "In time");
+    const clockOut = parseInstant(raw.clockOut, "Out time");
+    const minutes = (clockOut.getTime() - clockIn.getTime()) / 60000;
+    if (minutes <= 0) throw new HttpError(400, `On ${workDate}, an Out time is before its In time.`);
+    if (minutes > MAX_SHIFT_MINUTES) throw new HttpError(400, "A single In/Out can't be longer than 24 hours.");
+    if (localDate(clockIn, tz) !== workDate) throw new HttpError(400, "An In time doesn't match its day.");
+    const id = Number.isInteger(raw.id) && editable.has(raw.id) ? (raw.id as number) : null;
+    if (id && editable.get(id)!.breakMinutes >= minutes) throw new HttpError(400, `On ${workDate}, a break is longer than the time worked.`);
+    return { id, workDate, clockIn, clockOut, note: raw.note !== undefined ? cleanNote(raw.note) : (id ? editable.get(id)!.note : "") };
+  });
+
+  const ids = incoming.map((e) => e.id).filter(Boolean);
+  if (new Set(ids).size !== ids.length) throw new HttpError(400, "The same time was sent twice.");
+
+  // Per-day limit and overlaps, including the open shift and neighbouring days in other weeks.
+  const perDay = new Map<string, number>();
+  for (const e of incoming) perDay.set(e.workDate, (perDay.get(e.workDate) ?? 0) + 1);
+  if (open && open.workDate >= weekStart && open.workDate <= end) perDay.set(open.workDate, (perDay.get(open.workDate) ?? 0) + 1);
+  if ([...perDay.values()].some((n) => n > MAX_ENTRIES_PER_DAY)) throw new HttpError(400, "That's too many In/Out times for one day.");
+
+  const others = existing.filter((e) => !editable.has(e.id));
+  const intervals = [
+    ...incoming.map((e) => ({ start: e.clockIn.getTime(), end: e.clockOut.getTime(), day: e.workDate })),
+    ...others.map((e) => ({ start: e.clockIn.getTime(), end: e.clockOut ? e.clockOut.getTime() : Date.now(), day: e.workDate })),
+  ].sort((a, b) => a.start - b.start);
+  for (let i = 1; i < intervals.length; i++) {
+    if (intervals[i].start < intervals[i - 1].end) {
+      throw new HttpError(409, `Two of the times on ${intervals[i].day} overlap.`);
+    }
+  }
+
+  const now = new Date();
+  const editedBy = actingForOther ? user.email : null;
+  await db.transaction(async (tx) => {
+    const keep = new Set(ids);
+    const removed = [...editable.keys()].filter((id) => !keep.has(id));
+    if (removed.length) await tx.delete(timeEntries).where(inArray(timeEntries.id, removed));
+    for (const e of incoming) {
+      if (e.id) {
+        const before = editable.get(e.id)!;
+        const changed =
+          before.clockIn.getTime() !== e.clockIn.getTime() ||
+          before.clockOut!.getTime() !== e.clockOut.getTime() ||
+          before.workDate !== e.workDate ||
+          before.note !== e.note;
+        if (!changed) continue;
+        await tx
+          .update(timeEntries)
+          .set({
+            workDate: e.workDate,
+            clockIn: e.clockIn,
+            clockOut: e.clockOut,
+            note: e.note,
+            editedBy: editedBy ?? before.editedBy,
+            updatedAt: now,
+          })
+          .where(eq(timeEntries.id, e.id));
+      } else {
+        await tx.insert(timeEntries).values({
+          employeeId: person.id,
+          workDate: e.workDate,
+          clockIn: e.clockIn,
+          clockOut: e.clockOut,
+          note: e.note,
+          source: "manual",
+          editedBy,
+        });
+      }
+    }
+  });
+
+  return json({ ok: true });
 }
 
 async function clockIn(user: AuthUser, req: Request) {
   if (await getOpenEntry(user.id)) throw new HttpError(409, "You're already clocked in.");
   const now = new Date();
   const workDate = localDate(now, timeZoneOf(req));
-  await assertPeriodOpen(user.id, workDate);
-  const body = await readBody(req);
+  await assertWeekOpen(user.id, workDate);
+  const today = await entriesBetween([user.id], workDate, workDate);
+  if (today.length >= MAX_ENTRIES_PER_DAY) throw new HttpError(409, "That's too many In/Out times for one day.");
   const [entry] = await db
     .insert(timeEntries)
-    .values({ employeeId: user.id, workDate, clockIn: now, note: cleanNote(body.note), source: "clock" })
+    .values({ employeeId: user.id, workDate, clockIn: now, source: "clock" })
     .returning();
   return json(entry, 201);
 }
 
-async function clockOut(user: AuthUser, req: Request) {
+async function clockOut(user: AuthUser) {
   const open = await getOpenEntry(user.id);
   if (!open) throw new HttpError(409, "You're not clocked in.");
-  const body = await readBody(req);
   const now = new Date();
-  const breakMinutes = cleanBreak(body.breakMinutes ?? open.breakMinutes);
   if ((now.getTime() - open.clockIn.getTime()) / 60000 > MAX_SHIFT_MINUTES) {
-    throw new HttpError(409, "This shift is over 24 hours. Edit the entry to set the correct end time.");
+    throw new HttpError(409, "This shift is over 24 hours. Ask the school office to correct it.");
   }
   const [entry] = await db
     .update(timeEntries)
-    .set({
-      clockOut: now,
-      breakMinutes: Math.min(breakMinutes, Math.max(0, Math.floor((now.getTime() - open.clockIn.getTime()) / 60000) - 1)),
-      note: body.note !== undefined ? cleanNote(body.note) : open.note,
-      updatedAt: now,
-    })
+    .set({ clockOut: now, updatedAt: now })
     .where(eq(timeEntries.id, open.id))
     .returning();
   return json(entry);
 }
 
-async function createEntry(user: AuthUser, req: Request) {
+async function submitWeek(user: AuthUser, req: Request) {
   const body = await readBody(req);
-  let employeeId = user.id;
-  if (body.employeeId && body.employeeId !== user.id) {
-    requireAdmin(user);
-    const [target] = await db.select().from(employees).where(eq(employees.id, String(body.employeeId)));
-    if (!target) throw new HttpError(404, "That staff member wasn't found.");
-    employeeId = target.id;
-  }
-  const start = parseInstant(body.clockIn, "start time");
-  const end = parseInstant(body.clockOut, "end time");
-  const breakMinutes = cleanBreak(body.breakMinutes);
-  validateShift(start, end, breakMinutes);
-  const workDate = localDate(start, timeZoneOf(req));
-  if (!user.isAdmin) await assertPeriodOpen(employeeId, workDate);
-  if (await overlaps(employeeId, start, end)) throw new HttpError(409, "This overlaps another entry.");
+  const weekStart = requireWeek(body.weekStart);
+  if (weekStart > localDate(new Date(), timeZoneOf(req))) throw new HttpError(400, "This week hasn't started yet.");
+  const entries = await entriesBetween([user.id], weekStart, weekEnd(weekStart));
+  if (entries.some((e) => !e.clockOut)) throw new HttpError(400, "Clock out before submitting this week's timecard.");
 
-  const [entry] = await db
-    .insert(timeEntries)
-    .values({
-      employeeId,
-      workDate,
-      clockIn: start,
-      clockOut: end,
-      breakMinutes,
-      note: cleanNote(body.note),
-      source: "manual",
-      editedBy: employeeId !== user.id ? user.email : null,
-    })
-    .returning();
-  return json(entry, 201);
-}
-
-async function updateEntry(user: AuthUser, req: Request, id: number) {
-  const entry = await findEntry(id, user);
-  const body = await readBody(req);
-  const start = body.clockIn !== undefined ? parseInstant(body.clockIn, "start time") : entry.clockIn;
-  const end =
-    body.clockOut !== undefined
-      ? body.clockOut === null
-        ? null
-        : parseInstant(body.clockOut, "end time")
-      : entry.clockOut;
-  if (!end && entry.clockOut) throw new HttpError(400, "Enter an end time.");
-  const breakMinutes = body.breakMinutes !== undefined ? cleanBreak(body.breakMinutes) : entry.breakMinutes;
-  if (end) validateShift(start, end, breakMinutes);
-  const workDate = localDate(start, timeZoneOf(req));
-
-  if (!user.isAdmin) {
-    await assertPeriodOpen(entry.employeeId, entry.workDate);
-    await assertPeriodOpen(entry.employeeId, workDate);
-  }
-  if (await overlaps(entry.employeeId, start, end, entry.id)) throw new HttpError(409, "This overlaps another entry.");
-
-  const [updated] = await db
-    .update(timeEntries)
-    .set({
-      clockIn: start,
-      clockOut: end,
-      breakMinutes,
-      workDate,
-      note: body.note !== undefined ? cleanNote(body.note) : entry.note,
-      editedBy: entry.employeeId !== user.id ? user.email : entry.editedBy,
-      updatedAt: new Date(),
-    })
-    .where(eq(timeEntries.id, entry.id))
-    .returning();
-  return json(updated);
-}
-
-async function deleteEntry(user: AuthUser, id: number) {
-  const entry = await findEntry(id, user);
-  if (!user.isAdmin) await assertPeriodOpen(entry.employeeId, entry.workDate);
-  await db.delete(timeEntries).where(eq(timeEntries.id, entry.id));
-  return json({ ok: true });
-}
-
-async function submitTimecard(user: AuthUser, req: Request) {
-  const body = await readBody(req);
-  const period = requirePeriod(body.period ?? null);
-  const entries = await entriesForPeriod(user.id, period);
-  if (entries.length === 0) throw new HttpError(400, "Add at least one entry before submitting.");
-  if (entries.some((e) => !e.clockOut)) throw new HttpError(400, "Clock out before submitting this timecard.");
-
-  const existing = await getTimecard(user.id, period);
+  const existing = await getWeeklyTimecard(user.id, weekStart);
   if (existing?.status === "approved") throw new HttpError(409, "This timecard is already approved.");
   if (existing?.status === "submitted") throw new HttpError(409, "This timecard is already submitted.");
 
   const [card] = await db
-    .insert(timecards)
-    .values({ employeeId: user.id, periodStart: period, status: "submitted" })
+    .insert(weeklyTimecards)
+    .values({ employeeId: user.id, weekStart, status: "submitted" })
     .onConflictDoUpdate({
-      target: [timecards.employeeId, timecards.periodStart],
+      target: [weeklyTimecards.employeeId, weeklyTimecards.weekStart],
       set: { status: "submitted", submittedAt: new Date(), reviewedAt: null, reviewedBy: null, reviewNote: "" },
     })
     .returning();
   return json(card);
 }
 
-async function withdrawTimecard(user: AuthUser, req: Request) {
+async function withdrawWeek(user: AuthUser, req: Request) {
   const body = await readBody(req);
-  const period = requirePeriod(body.period ?? null);
-  const card = await getTimecard(user.id, period);
+  const weekStart = requireWeek(body.weekStart);
+  const card = await getWeeklyTimecard(user.id, weekStart);
   if (!card || card.status !== "submitted") throw new HttpError(409, "Only a submitted timecard can be withdrawn.");
-  await db.delete(timecards).where(eq(timecards.id, card.id));
+  await db.delete(weeklyTimecards).where(eq(weeklyTimecards.id, card.id));
   return json({ ok: true });
 }
 
@@ -371,67 +346,130 @@ async function withdrawTimecard(user: AuthUser, req: Request) {
 // Administrator routes
 // ---------------------------------------------------------------------------
 
-async function adminSummary(url: URL) {
-  const period = requirePeriod(url.searchParams.get("period"));
-  const [staff, entries, cards] = await Promise.all([
+async function payrollRows(payDate: string) {
+  const weeks = weeksForPayroll(payDate);
+  const last = weekEnd(weeks[weeks.length - 1]);
+  const [staff, entries, cards, openNow] = await Promise.all([
     db.select().from(employees).orderBy(asc(employees.fullName), asc(employees.email)),
-    db
-      .select()
-      .from(timeEntries)
-      .where(and(gte(timeEntries.workDate, period), lte(timeEntries.workDate, periodEnd(period)))),
-    db.select().from(timecards).where(eq(timecards.periodStart, period)),
+    entriesBetween(null, weeks[0], last),
+    db.select().from(weeklyTimecards).where(inArray(weeklyTimecards.weekStart, weeks)),
+    db.select({ employeeId: timeEntries.employeeId }).from(timeEntries).where(isNull(timeEntries.clockOut)),
   ]);
-  const openNow = await db.select({ employeeId: timeEntries.employeeId }).from(timeEntries).where(isNull(timeEntries.clockOut));
   const openSet = new Set(openNow.map((r) => r.employeeId));
-
-  const rows = staff.map((person) => {
+  const rows = staff.flatMap((person) => {
     const mine = entries.filter((e) => e.employeeId === person.id);
-    const card = cards.find((c) => c.employeeId === person.id) ?? null;
-    return {
-      employee: person,
-      totalMinutes: totalMinutes(mine),
-      entryCount: mine.length,
-      timecard: card,
+    // Inactive staff only appear for payrolls they have hours in; pending (not yet invited) staff
+    // appear so their pay setup can be checked.
+    if (!person.active && !mine.length) return [];
+    return [{
+      employee: publicEmployee(person),
       clockedIn: openSet.has(person.id),
-    };
+      entryCount: mine.length,
+      weeks: weeks.map((start) => {
+        const inWeek = mine.filter((e) => e.workDate >= start && e.workDate <= weekEnd(start));
+        return {
+          weekStart: start,
+          weekEnd: weekEnd(start),
+          minutes: sumMinutes(inWeek),
+          entryCount: inWeek.length,
+          timecard: cards.find((c) => c.employeeId === person.id && c.weekStart === start) ?? null,
+        };
+      }),
+    }];
   });
-  return json({ period, periodEnd: periodEnd(period), rows });
+  return { weeks, rows, entries, staff };
 }
 
-async function adminEmployeePeriod(url: URL) {
-  const period = requirePeriod(url.searchParams.get("period"));
-  const employeeId = url.searchParams.get("employee") ?? "";
-  const [person] = await db.select().from(employees).where(eq(employees.id, employeeId));
-  if (!person) throw new HttpError(404, "That staff member wasn't found.");
-  const [entries, timecard] = await Promise.all([entriesForPeriod(person.id, period), getTimecard(person.id, period)]);
-  return json({ employee: person, period, periodEnd: periodEnd(period), entries, timecard });
+async function adminPayroll(url: URL) {
+  const payDate = requirePayroll(url.searchParams.get("date"));
+  const { weeks, rows } = await payrollRows(payDate);
+  return json({
+    payDate,
+    cutoff: payrollCutoff(payDate),
+    weeks: weeks.map((start) => ({ weekStart: start, weekEnd: weekEnd(start) })),
+    rows,
+  });
 }
 
 async function adminReview(user: AuthUser, req: Request) {
   const body = await readBody(req);
-  const period = requirePeriod(body.period ?? null);
+  const weekStart = requireWeek(body.weekStart);
   const employeeId = String(body.employeeId ?? "");
   const action = body.action;
   if (action !== "approve" && action !== "return") throw new HttpError(400, "Choose approve or return.");
 
-  const card = await getTimecard(employeeId, period);
-  if (!card) throw new HttpError(409, "This timecard hasn't been submitted yet.");
+  const card = await getWeeklyTimecard(employeeId, weekStart);
+  if (!card) throw new HttpError(409, "This week's timecard hasn't been submitted yet.");
   if (action === "approve" && card.status !== "submitted") {
     throw new HttpError(409, "Only submitted timecards can be approved.");
   }
   if (action === "return" && card.status === "returned") throw new HttpError(409, "This timecard was already returned.");
+  if (action === "approve") {
+    const open = await getOpenEntry(employeeId);
+    if (open && open.workDate >= weekStart && open.workDate <= weekEnd(weekStart)) {
+      throw new HttpError(409, "This staff member is still clocked in for this week.");
+    }
+  }
 
   const [updated] = await db
-    .update(timecards)
+    .update(weeklyTimecards)
     .set({
       status: action === "approve" ? "approved" : "returned",
       reviewedAt: new Date(),
       reviewedBy: user.email,
       reviewNote: cleanNote(body.note),
     })
-    .where(eq(timecards.id, card.id))
+    .where(eq(weeklyTimecards.id, card.id))
     .returning();
   return json(updated);
+}
+
+async function listHolidays(url: URL) {
+  const from = url.searchParams.get("from");
+  const to = url.searchParams.get("to");
+  if (from && to && parseDate(from) && parseDate(to)) return json(await holidaysBetween(from, to));
+  return json(await db.select().from(holidays).orderBy(asc(holidays.day)));
+}
+
+async function addHoliday(req: Request) {
+  const body = await readBody(req);
+  const day = typeof body.day === "string" && parseDate(body.day) ? body.day : null;
+  if (!day) throw new HttpError(400, "Choose a date.");
+  const name = typeof body.name === "string" ? body.name.trim().slice(0, 100) : "";
+  if (!name) throw new HttpError(400, "Give the day off a name, like “Thanksgiving”.");
+  const [row] = await db
+    .insert(holidays)
+    .values({ day, name, regular: body.regular ? 1 : 0 })
+    .onConflictDoUpdate({ target: holidays.day, set: { name, regular: body.regular ? 1 : 0 } })
+    .returning();
+  return json(row, 201);
+}
+
+/** Adds (or renames) many holidays at once, e.g. from an imported Excel sheet. */
+async function importHolidays(req: Request) {
+  const body = await readBody(req);
+  if (!Array.isArray(body.holidays) || !body.holidays.length) throw new HttpError(400, "There are no dates to import.");
+  if (body.holidays.length > 500) throw new HttpError(400, "Import up to 500 dates at a time.");
+  const rows = new Map<string, { day: string; name: string; regular: number }>();
+  for (const raw of body.holidays) {
+    const day = typeof raw?.day === "string" && parseDate(raw.day) ? raw.day : null;
+    const name = typeof raw?.name === "string" ? raw.name.trim().slice(0, 100) : "";
+    if (!day) throw new HttpError(400, "One of the dates isn't valid.");
+    if (!name) throw new HttpError(400, `The date ${day} needs a name.`);
+    rows.set(day, { day, name, regular: raw.regular ? 1 : 0 });
+  }
+  const values = [...rows.values()];
+  const existing = await db.select({ day: holidays.day }).from(holidays).where(inArray(holidays.day, values.map((v) => v.day)));
+  await db
+    .insert(holidays)
+    .values(values)
+    .onConflictDoUpdate({ target: holidays.day, set: { name: sql`excluded.name`, regular: sql`excluded.regular` } });
+  return json({ added: values.length - existing.length, updated: existing.length });
+}
+
+async function deleteHoliday(id: number) {
+  await db.delete(holidays).where(eq(holidays.id, id));
+  return json({ ok: true });
 }
 
 function csvCell(value: unknown) {
@@ -441,53 +479,86 @@ function csvCell(value: unknown) {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
+const money = (n: number | null) => (n === null ? "" : n.toFixed(2));
+const hours = (n: number) => n.toFixed(2);
+
+function payrollStatus(cards: (WeeklyTimecard | null)[]) {
+  if (cards.every((c) => c?.status === "approved")) return "approved";
+  if (cards.some((c) => c?.status === "submitted")) return "needs review";
+  if (cards.some((c) => c?.status === "returned")) return "returned";
+  return cards.some(Boolean) ? "partly submitted" : "not submitted";
+}
+
 async function adminExport(req: Request, url: URL) {
-  const period = requirePeriod(url.searchParams.get("period"));
+  const payDate = requirePayroll(url.searchParams.get("date"));
   const tz = isValidTimeZone(url.searchParams.get("tz")) ? url.searchParams.get("tz")! : timeZoneOf(req);
-  const [staff, entries, cards] = await Promise.all([
-    db.select().from(employees),
-    db
-      .select()
-      .from(timeEntries)
-      .where(and(gte(timeEntries.workDate, period), lte(timeEntries.workDate, periodEnd(period))))
-      .orderBy(asc(timeEntries.clockIn)),
-    db.select().from(timecards).where(eq(timecards.periodStart, period)),
-  ]);
+  const { weeks, rows, entries, staff } = await payrollRows(payDate);
   const timeFmt = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
   const byId = new Map(staff.map((s) => [s.id, s]));
 
-  const lines = [
-    ["Employee", "Email", "Date", "Start", "End", "Break (min)", "Hours", "Note", "Entry type", "Timecard status"],
+  const lines: string[][] = [
+    [`Payroll ${payDate}`, `Weeks ${weeks[0]} to ${weekEnd(weeks[weeks.length - 1])}`],
+    [],
+    [
+      "Employee",
+      "Email",
+      ...weeks.map((w, i) => `Week ${i + 1} (${w}) hours`),
+      "Total hours",
+      ...weeks.map((_, i) => `OT wk${i + 1}`),
+      "Total regular hours worked",
+      "Overtime hours @ 1.5",
+      "Annual salary",
+      "FTE",
+      "Hourly rate",
+      "Regular pay",
+      "Overtime pay",
+      "Total gross",
+      "Timecard status",
+    ],
   ];
+  for (const row of rows) {
+    if (!row.entryCount && !row.employee.annualSalary) continue;
+    const t = payrollTotals(row.weeks.map((w) => w.minutes), row.employee);
+    lines.push([
+      row.employee.fullName ?? "",
+      row.employee.email,
+      ...t.weekHours.map(hours),
+      hours(t.totalHours),
+      ...t.overtimeByWeek.map(hours),
+      hours(t.regularHours),
+      hours(t.overtimeHours),
+      money(t.annualSalary),
+      String(t.fte),
+      money(t.hourlyRate),
+      money(t.regularPay),
+      money(t.overtimePay),
+      money(t.grossPay),
+      payrollStatus(row.weeks.map((w) => w.timecard)),
+    ]);
+  }
+
+  lines.push([]);
+  lines.push(["Employee", "Email", "Week of", "Date", "In", "Out", "Hours", "Note", "Entry type"]);
   for (const e of entries) {
     const person = byId.get(e.employeeId);
-    const card = cards.find((c) => c.employeeId === e.employeeId);
     lines.push([
       person?.fullName ?? "",
       person?.email ?? "",
+      weekStartFor(e.workDate),
       e.workDate,
       timeFmt.format(e.clockIn),
       e.clockOut ? timeFmt.format(e.clockOut) : "(still clocked in)",
-      String(e.breakMinutes),
-      (entryMinutes(e) / 60).toFixed(2),
+      hours(entryMinutes(e) / 60),
       e.note,
-      e.source === "manual" ? "Manual" : "Clock",
-      card?.status ?? "not submitted",
+      e.source === "manual" ? "Typed in" : "Clock",
     ]);
   }
-  lines.push([]);
-  lines.push(["Totals", "Email", "Hours", "Timecard status"]);
-  for (const person of staff) {
-    const mine = entries.filter((e) => e.employeeId === person.id);
-    if (!mine.length) continue;
-    const card = cards.find((c) => c.employeeId === person.id);
-    lines.push([person.fullName ?? "", person.email, (totalMinutes(mine) / 60).toFixed(2), card?.status ?? "not submitted"]);
-  }
+
   const csv = lines.map((row) => row.map(csvCell).join(",")).join("\r\n");
   return new Response(csv, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="timecards-${period}-to-${periodEnd(period)}.csv"`,
+      "Content-Disposition": `attachment; filename="payroll-${payDate}.csv"`,
       "Cache-Control": "no-store",
     },
   });
@@ -507,33 +578,28 @@ export default async (req: Request, _context: Context) => {
     await upsertEmployee(user);
 
     if (path === "/api/me" && method === "GET") return await getMe(user);
-    if (path === "/api/entries" && method === "GET") return await getMyPeriod(user, url);
-    if (path === "/api/entries" && method === "POST") return await createEntry(user, req);
+    if (path === "/api/week" && method === "GET") return await getWeek(user, url);
+    if (path === "/api/week" && method === "PUT") return await saveWeek(user, req);
+    if (path === "/api/week/submit" && method === "POST") return await submitWeek(user, req);
+    if (path === "/api/week/withdraw" && method === "POST") return await withdrawWeek(user, req);
     if (path === "/api/clock/in" && method === "POST") return await clockIn(user, req);
-    if (path === "/api/clock/out" && method === "POST") return await clockOut(user, req);
-    if (path === "/api/timecards/submit" && method === "POST") return await submitTimecard(user, req);
-    if (path === "/api/timecards/withdraw" && method === "POST") return await withdrawTimecard(user, req);
-
-    const entryMatch = /^\/api\/entries\/(\d+)$/.exec(path);
-    if (entryMatch) {
-      const id = Number(entryMatch[1]);
-      if (method === "PATCH") return await updateEntry(user, req, id);
-      if (method === "DELETE") return await deleteEntry(user, id);
-    }
+    if (path === "/api/clock/out" && method === "POST") return await clockOut(user);
+    if (path === "/api/holidays" && method === "GET") return await listHolidays(url);
 
     if (path.startsWith("/api/admin/")) {
       requireAdmin(user);
-      if (path === "/api/admin/summary" && method === "GET") return await adminSummary(url);
-      if (path === "/api/admin/employee" && method === "GET") return await adminEmployeePeriod(url);
+      if (path === "/api/admin/payroll" && method === "GET") return await adminPayroll(url);
       if (path === "/api/admin/review" && method === "POST") return await adminReview(user, req);
       if (path === "/api/admin/export" && method === "GET") return await adminExport(req, url);
+      if (path === "/api/admin/holidays" && method === "POST") return await addHoliday(req);
+      if (path === "/api/admin/holidays/import" && method === "POST") return await importHolidays(req);
+      const holidayMatch = /^\/api\/admin\/holidays\/(\d+)$/.exec(path);
+      if (holidayMatch && method === "DELETE") return await deleteHoliday(Number(holidayMatch[1]));
     }
 
     return json({ error: "Not found" }, 404);
   } catch (error) {
-    if (error instanceof HttpError) return json({ error: error.message }, error.status);
-    console.error(error);
-    return json({ error: "Something went wrong. Please try again." }, 500);
+    return handleError(error);
   }
 };
 
