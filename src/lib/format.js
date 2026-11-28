@@ -1,4 +1,4 @@
-import { parseDate } from './periods.js'
+import { parseDate } from './calendar.js'
 
 const dateFromString = (value) => {
   const { year, month, day } = parseDate(value)
@@ -11,7 +11,14 @@ export const formatDay = (value) =>
 export const formatShortDate = (value) =>
   dateFromString(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 
-export const formatPeriod = (start, end) => {
+/** Spreadsheet-style mm/dd/yy. */
+export const formatSheetDate = (value) =>
+  dateFromString(value).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: '2-digit' })
+
+export const formatLongDate = (value) =>
+  dateFromString(value).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
+
+export const formatRange = (start, end) => {
   const s = dateFromString(start)
   const e = dateFromString(end)
   return `${s.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${e.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
@@ -20,13 +27,15 @@ export const formatPeriod = (start, end) => {
 export const formatTime = (instant) =>
   new Date(instant).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 
-export const formatHours = (minutes) => (minutes / 60).toFixed(2)
+/** Hours to two decimals, like the spreadsheet. */
+export const formatHours = (hours) => (Math.abs(hours) < 0.005 ? '–' : hours.toFixed(2))
+export const formatMinutesAsHours = (minutes) => formatHours(minutes / 60)
 
-export const formatDuration = (minutes) => {
-  const h = Math.floor(minutes / 60)
-  const m = minutes % 60
-  return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`
-}
+const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+const wholeCurrency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
+export const formatMoney = (value) => (value === null || value === undefined ? '—' : currency.format(value))
+export const formatSalary = (value) => (value === null || value === undefined ? '—' : wholeCurrency.format(value))
+export const formatFte = (value) => `${Math.round(Number(value ?? 1) * 1000) / 10}%`
 
 export const formatElapsed = (ms) => {
   const total = Math.max(0, Math.floor(ms / 1000))
@@ -42,7 +51,7 @@ export const toTimeInput = (instant) => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-/** 'YYYY-MM-DD' for an <input type="date"> in local time. */
+/** 'YYYY-MM-DD' in local time. */
 export const toDateInput = (instant) => {
   const d = new Date(instant)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`

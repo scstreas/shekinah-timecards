@@ -1,13 +1,21 @@
-import { pgTable, serial, text, timestamp, integer, date, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, timestamp, integer, date, numeric, boolean, uniqueIndex, index } from "drizzle-orm/pg-core";
 
 // One row per staff member, keyed by their Netlify Identity user ID.
-// Created/updated automatically the first time they use the app.
+// Created when an administrator adds or invites them, or automatically the first time they sign in.
+// Employees added but not yet invited have a temporary ID of the form "pending:<uuid>", which is
+// replaced by their Identity user ID when the invitation is sent (or when they first sign in).
 export const employees = pgTable("employees", {
   id: text().primaryKey(),
   email: text().notNull(),
   fullName: text("full_name"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).defaultNow().notNull(),
+  // Pay setup, entered by an administrator. Matches the "Annual salary" and "FTE" cells of the
+  // old Excel timecards: hourly rate = annual salary / (2080 × FTE), regular pay = annual salary / 24.
+  annualSalary: numeric("annual_salary", { precision: 12, scale: 2, mode: "number" }),
+  fte: numeric({ precision: 5, scale: 4, mode: "number" }).notNull().default(1),
+  // Inactive staff (e.g. no longer at the school) are hidden from payroll and can't sign in.
+  active: boolean().notNull().default(true),
 });
 
 // A single block of worked time. `clockOut` is null while the employee is clocked in.
@@ -29,8 +37,8 @@ export const timeEntries = pgTable(
   (t) => [index("time_entries_employee_date_idx").on(t.employeeId, t.workDate)],
 );
 
-// Submission/approval state for one employee's timecard in one pay period.
-// Pay periods run 1st–15th and 16th–end of month; `periodStart` is the 1st or the 16th.
+// LEGACY: semi-monthly submission state from the first version of the app. No longer read or
+// written (timecards are now weekly, see `weeklyTimecards`); kept so existing rows aren't dropped.
 export const timecards = pgTable(
   "timecards",
   {
@@ -45,3 +53,33 @@ export const timecards = pgTable(
   },
   (t) => [uniqueIndex("timecards_employee_period_idx").on(t.employeeId, t.periodStart)],
 );
+
+// Submission/approval state for one employee's weekly timecard (Sunday–Saturday).
+// `weekStart` is always a Sunday.
+export const weeklyTimecards = pgTable(
+  "weekly_timecards",
+  {
+    id: serial().primaryKey(),
+    employeeId: text("employee_id").notNull().references(() => employees.id),
+    weekStart: date("week_start", { mode: "string" }).notNull(),
+    status: text().notNull().default("submitted"), // "submitted" | "approved" | "returned"
+    submittedAt: timestamp("submitted_at", { withTimezone: true }).defaultNow().notNull(),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    reviewedBy: text("reviewed_by"),
+    reviewNote: text("review_note").notNull().default(""),
+  },
+  (t) => [
+    uniqueIndex("weekly_timecards_employee_week_idx").on(t.employeeId, t.weekStart),
+    index("weekly_timecards_week_idx").on(t.weekStart),
+  ],
+);
+
+// School holidays and days off, highlighted in red on the timecard (like the old "holidays" sheet).
+// `regular` = a regular paid holiday (the "X" column in the spreadsheet); otherwise an extra day off.
+export const holidays = pgTable("holidays", {
+  id: serial().primaryKey(),
+  day: date({ mode: "string" }).notNull().unique(),
+  name: text().notNull(),
+  regular: integer().notNull().default(0), // 1 = regular holiday, 0 = extra day off
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
