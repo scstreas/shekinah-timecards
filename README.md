@@ -136,3 +136,4 @@ The Microsoft 365 invitation email contains the Supabase-generated action link a
 - Test that an employee cannot see another employee's records and cannot edit or delete punches.
 - `SUPABASE_SECRET_KEY` and `MS_CLIENT_SECRET` must exist only in Netlify Functions scope; never expose either to the browser.
 - The Exchange RBAC test should return `InScope = True` for `noreply@shekinahchristian.org` and `InScope = False` for other mailboxes.
+<!-- Netlify preview test -->
