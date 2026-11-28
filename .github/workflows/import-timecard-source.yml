@@ -1,0 +1,46 @@
+name: Import working timecard source
+
+on:
+  push:
+    branches:
+      - restore/working-timecard-app
+    paths:
+      - "source-import/**"
+
+permissions:
+  contents: write
+
+jobs:
+  import-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v4
+
+      - name: Verify both source archives are present
+        run: |
+          test -f source-import/shekinah-timecards-v0.4-auth-invitations.zip
+          test -f source-import/shekinah-timecards-v0.5-microsoft-365-email-patch.zip
+
+      - name: Restore the application and apply Microsoft 365 email function
+        run: |
+          mkdir -p /tmp/timecard-base /tmp/timecard-patch
+          unzip -q source-import/shekinah-timecards-v0.4-auth-invitations.zip -d /tmp/timecard-base
+          unzip -q source-import/shekinah-timecards-v0.5-microsoft-365-email-patch.zip -d /tmp/timecard-patch
+
+          rm -rf src public netlify supabase
+          cp -a /tmp/timecard-base/shekinah-timecards-starter/. .
+          cp /tmp/timecard-patch/shekinah-timecards-v0.5-patch/netlify/functions/invite-employee.mts netlify/functions/invite-employee.mts
+          cp /tmp/timecard-patch/shekinah-timecards-v0.5-patch/.env.example .env.example
+          cp /tmp/timecard-patch/shekinah-timecards-v0.5-patch/README.md README.md
+
+          rm -f package-lock.json vite.config.js
+          rm -rf source-import
+
+      - name: Commit restored application
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Restore working timecard app and Microsoft 365 invitations"
+          git push
