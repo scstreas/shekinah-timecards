@@ -1,7 +1,7 @@
 // Shared by the Netlify Server API (netlify/server) and the employee-admin function (netlify/functions).
-import { and, eq, like, sql } from "drizzle-orm";
+import { and, eq, inArray, like, sql } from "drizzle-orm";
 import { db } from "../../db/index.ts";
-import { employees } from "../../db/schema.ts";
+import { employees, timeEntries, timecards, weeklyTimecards } from "../../db/schema.ts";
 
 export class HttpError extends Error {
   status: number;
@@ -66,6 +66,51 @@ export function requireAdmin(user: AuthUser) {
   if (!user.isAdmin) throw new HttpError(403, "Administrator access is required.");
 }
 
+type Employee = typeof employees.$inferSelect;
+
+/**
+ * Moves an employee record (and any hours and approvals already entered for it) to a new Identity
+ * user ID. Used when an employee an administrator added (and may have entered time for) is invited
+ * or signs in, or when someone whose sign-in account was deleted is invited again.
+ */
+export async function rekeyEmployee(person: Employee, identityId: string) {
+  if (person.id === identityId) return;
+  await db.transaction(async (tx) => {
+    const [existing] = await tx.select().from(employees).where(eq(employees.id, identityId));
+    if (existing) {
+      await tx
+        .update(employees)
+        .set({
+          fullName: existing.fullName ?? person.fullName,
+          annualSalary: person.annualSalary ?? existing.annualSalary,
+          fte: person.fte,
+          active: person.active,
+          nonExempt: person.nonExempt,
+        })
+        .where(eq(employees.id, identityId));
+    } else {
+      await tx.insert(employees).values({ ...person, id: identityId });
+    }
+    // If both records have a timecard for the same week, keep the one already on the account.
+    const taken = await tx.select({ weekStart: weeklyTimecards.weekStart }).from(weeklyTimecards).where(eq(weeklyTimecards.employeeId, identityId));
+    if (taken.length) {
+      await tx
+        .delete(weeklyTimecards)
+        .where(and(eq(weeklyTimecards.employeeId, person.id), inArray(weeklyTimecards.weekStart, taken.map((t) => t.weekStart))));
+    }
+    const takenLegacy = await tx.select({ periodStart: timecards.periodStart }).from(timecards).where(eq(timecards.employeeId, identityId));
+    if (takenLegacy.length) {
+      await tx
+        .delete(timecards)
+        .where(and(eq(timecards.employeeId, person.id), inArray(timecards.periodStart, takenLegacy.map((t) => t.periodStart))));
+    }
+    await tx.update(timeEntries).set({ employeeId: identityId }).where(eq(timeEntries.employeeId, person.id));
+    await tx.update(weeklyTimecards).set({ employeeId: identityId }).where(eq(weeklyTimecards.employeeId, person.id));
+    await tx.update(timecards).set({ employeeId: identityId }).where(eq(timecards.employeeId, person.id));
+    await tx.delete(employees).where(eq(employees.id, person.id));
+  });
+}
+
 const knownIds = new Set<string>();
 
 /**
@@ -77,10 +122,12 @@ export async function upsertEmployee(user: AuthUser) {
   if (!knownIds.has(user.id)) {
     const [existing] = await db.select({ id: employees.id }).from(employees).where(eq(employees.id, user.id));
     if (!existing) {
-      await db
-        .update(employees)
-        .set({ id: user.id })
-        .where(and(like(employees.id, "pending:%"), sql`lower(${employees.email}) = lower(${user.email})`));
+      const [pending] = await db
+        .select()
+        .from(employees)
+        .where(and(like(employees.id, "pending:%"), sql`lower(${employees.email}) = lower(${user.email})`))
+        .limit(1);
+      if (pending) await rekeyEmployee(pending, user.id);
     }
   }
   const [row] = await db
