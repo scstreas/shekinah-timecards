@@ -609,7 +609,8 @@ select, textarea { font: inherit; }
 /* Payroll summary — the right-hand column of the spreadsheet */
 .payroll-summary { padding-top: 16px; }
 .payroll-summary-heading { display: flex; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--line); color: #2d5486; }
-.payroll-summary-heading svg { margin-top: 3px; }
+.payroll-summary-heading > svg { margin-top: 3px; }
+.payroll-summary-nav { display: flex; gap: 4px; margin-left: auto; align-self: flex-start; }
 .payroll-summary-heading h2 { color: var(--ink); font-family: var(--serif); font-size: 1.25rem; font-weight: 560; letter-spacing: -.02em; }
 .payroll-summary-heading p { color: var(--muted); font-size: .78rem; font-weight: 700; }
 .ledger { width: 100%; border-collapse: collapse; font-size: .84rem; font-variant-numeric: tabular-nums; }
