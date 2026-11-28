@@ -17,6 +17,13 @@ The app replaces the per-employee Excel timecards used for non-exempt staff, and
 - See the payroll summary for the payroll the week belongs to: hours per week, overtime per week, total regular hours, overtime hours @ 1.5, and (once the office sets it) annual salary, hourly rate, regular pay, overtime pay and total gross.
 - Submit each week for approval. A submitted week can be withdrawn to make changes until it's approved.
 
+**Phone app** (`/app`)
+- A phone-first version of the staff timecard, using the same sign-in, API and database as the full portal. Staff who sign in on a phone are taken there automatically. "Open the full timecard" in its menu switches back (and is remembered), and the full portal's header has a **Phone app** button on small screens.
+- **Today:** a big Clock in / Clock out button with a live timer, today's In/Out times, and today's, this week's and overtime hours.
+- **My week:** the Sunday–Saturday week as one card per day, with the phone's own time pickers for each In/Out (up to six per day), a sticky Save bar, and Submit / Withdraw. Holidays are shown in red, and returned weeks show the office's note.
+- **Pay:** the same payroll summary as the full timecard.
+- It can be added to the home screen (iPhone: Share → Add to Home Screen; Android: Install app), where it opens full-screen with the school crest as its icon.
+
 **Administrators** (users with the `admin` role) also get:
 - **Payroll**: every staff member's hours, overtime and gross pay for a payroll date, with the status of each week. Open a staff member to set their annual salary and FTE, edit their times, and approve or return each week. Export the payroll as a CSV.
 - **Employees**: add staff with their name, email, annual salary and FTE; email them an invitation (now or later) and resend it; change their email address (this also changes the address they sign in with); and mark people inactive when they leave. Inactive staff are hidden from payroll and can't sign in. Administrators can **enter time for non-exempt staff before inviting them** ("Enter time" on the Employees tab) and approve those weeks without a submission; the hours move to the person's account when they're invited or first sign in.

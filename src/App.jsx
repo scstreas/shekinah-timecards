@@ -2,16 +2,40 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AUTH_EVENTS, getUser, handleAuthCallback, logout, onAuthChange } from '@netlify/identity'
 import { LoadingScreen, LoginScreen, SetPasswordScreen } from './components/AuthScreens.jsx'
 import Portal from './components/Portal.jsx'
+import PhoneApp from './phone/PhoneApp.jsx'
 import { api } from './lib/api.js'
+import { looksLikePhone, preferredView, rememberView, viewFromPath } from './lib/view.js'
 
 export default function App() {
   const [state, setState] = useState({ phase: 'loading' })
   const phaseRef = useRef(state.phase)
   phaseRef.current = state.phase
+  // 'phone' (the phone app at /app) or 'full' (the full timecard portal at /).
+  const [view, setView] = useState(viewFromPath)
+  const viewRef = useRef(view)
+  viewRef.current = view
+
+  const switchView = useCallback((next, { replace = false, remember = true } = {}) => {
+    if (remember) rememberView(next)
+    const path = next === 'phone' ? '/app' : '/'
+    if (window.location.pathname !== path) window.history[replace ? 'replaceState' : 'pushState'](null, '', path)
+    setView(next)
+    window.scrollTo(0, 0)
+  }, [])
+
+  useEffect(() => {
+    const onPop = () => setView(viewFromPath())
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
 
   const loadPortal = useCallback(async () => {
     try {
       const me = await api('GET', '/api/me')
+      // Staff signing in on a phone get the phone app, unless they've chosen the full timecard.
+      if (viewRef.current === 'full' && !me.user.isAdmin && looksLikePhone() && preferredView() !== 'full') {
+        switchView('phone', { replace: true, remember: false })
+      }
       setState({ phase: 'portal', me })
     } catch (error) {
       if (error.status === 401 || error.status === 403) {
@@ -21,7 +45,7 @@ export default function App() {
         setState({ phase: 'error', message: error.message })
       }
     }
-  }, [])
+  }, [switchView])
 
   // Called from the login form and from the login event; whichever comes first wins.
   const enterPortal = useCallback(() => {
@@ -86,6 +110,8 @@ export default function App() {
         </div>
       )
     default:
-      return <Portal me={state.me} onLogout={handleLogout} onProfileChange={loadPortal} />
+      return view === 'phone'
+        ? <PhoneApp me={state.me} onLogout={handleLogout} onProfileChange={loadPortal} onFullSite={() => switchView('full')} />
+        : <Portal me={state.me} onLogout={handleLogout} onProfileChange={loadPortal} onPhoneApp={() => switchView('phone')} />
   }
 }

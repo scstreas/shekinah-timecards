@@ -48,7 +48,7 @@ function ClockBar({ openEntry, onChange, blocked }) {
   )
 }
 
-function NamePrompt({ onSaved }) {
+export function NamePrompt({ onSaved }) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   async function save(event) {
