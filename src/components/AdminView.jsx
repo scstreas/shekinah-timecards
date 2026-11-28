@@ -141,10 +141,10 @@ const FILTERS = [
   ['approved', 'Approved'],
 ]
 
-export default function AdminView() {
+export default function AdminView({ initialEmployee = null }) {
   const [payDate, setPayDate] = useState(currentPayroll())
   const [data, setData] = useState(null)
-  const [selected, setSelected] = useState(null)
+  const [selected, setSelected] = useState(initialEmployee)
   const [filter, setFilter] = useState('all')
   const [error, setError] = useState('')
 
@@ -247,7 +247,7 @@ export default function AdminView() {
                         <th scope="row">
                           <button type="button" className="staff-link" onClick={() => setSelected(row.employee.id)}>
                             <strong>{displayName(row.employee)}{row.clockedIn && <span className="live-dot" title="Clocked in now" aria-label="Clocked in now" />}</strong>
-                            <small>{row.employee.email}</small>
+                            <small>{row.employee.email}{row.employee.notInvited && ' · not invited'}</small>
                           </button>
                         </th>
                         {row.weeks.map((w, i) => (
@@ -275,7 +275,7 @@ export default function AdminView() {
             <div className="empty-state">
               <div className="empty-icon"><Users size={26} aria-hidden="true" /></div>
               <h3>{rows.length ? 'Nothing here' : 'No staff yet'}</h3>
-              <p>{rows.length ? 'No timecards match this filter.' : 'Non-exempt staff appear here after they accept their invitation and sign in for the first time. Exempt staff are left off payroll.'}</p>
+              <p>{rows.length ? 'No timecards match this filter.' : 'Add non-exempt staff on the Employees tab and they appear here, ready for you to enter their time, even before they’re invited. Exempt staff are left off payroll.'}</p>
             </div>
           )}
         </section>

@@ -66,6 +66,8 @@ const publicEmployee = (person: Employee) => ({
   fte: person.fte,
   active: person.active,
   nonExempt: person.nonExempt,
+  // Added by an administrator but not invited yet, so they can't sign in to submit their own timecard.
+  notInvited: person.id.startsWith("pending:"),
 });
 
 /** Exempt staff don't keep timecards, so their hours can't be entered or submitted. */
@@ -208,9 +210,6 @@ async function saveWeek(user: AuthUser, req: Request) {
   const person = await resolveEmployee(user, body.employeeId);
   const actingForOther = person.id !== user.id;
   assertNonExempt(person, actingForOther);
-  if (person.id.startsWith("pending:")) {
-    throw new HttpError(409, "Send this employee's invitation before entering time for them.");
-  }
   const tz = timeZoneOf(req);
   const today = localDate(new Date(), tz);
 
@@ -424,12 +423,18 @@ async function adminReview(user: AuthUser, req: Request) {
   const action = body.action;
   if (action !== "approve" && action !== "return") throw new HttpError(400, "Choose approve or return.");
 
+  const [person] = await db.select().from(employees).where(eq(employees.id, employeeId));
+  if (!person) throw new HttpError(404, "That staff member wasn't found.");
   const card = await getWeeklyTimecard(employeeId, weekStart);
-  if (!card) throw new HttpError(409, "This week's timecard hasn't been submitted yet.");
-  if (action === "approve" && card.status !== "submitted") {
-    throw new HttpError(409, "Only submitted timecards can be approved.");
+  if (action === "return" && !card) throw new HttpError(409, "This week's timecard hasn't been submitted yet.");
+  // Administrators can approve a week they filled in themselves (e.g. for staff who haven't been
+  // invited), so a week doesn't have to be submitted first.
+  if (action === "approve") {
+    if (card?.status === "approved") throw new HttpError(409, "This timecard is already approved.");
+    assertNonExempt(person, true);
+    if (weekStart > localDate(new Date(), timeZoneOf(req))) throw new HttpError(400, "This week hasn't started yet.");
   }
-  if (action === "return" && card.status === "returned") throw new HttpError(409, "This timecard was already returned.");
+  if (action === "return" && card!.status === "returned") throw new HttpError(409, "This timecard was already returned.");
   if (action === "approve") {
     const open = await getOpenEntry(employeeId);
     if (open && open.workDate >= weekStart && open.workDate <= weekEnd(weekStart)) {
@@ -437,16 +442,19 @@ async function adminReview(user: AuthUser, req: Request) {
     }
   }
 
-  const [updated] = await db
-    .update(weeklyTimecards)
-    .set({
-      status: action === "approve" ? "approved" : "returned",
-      reviewedAt: new Date(),
-      reviewedBy: user.email,
-      reviewNote: cleanNote(body.note),
-    })
-    .where(eq(weeklyTimecards.id, card.id))
-    .returning();
+  const review = {
+    status: action === "approve" ? "approved" : "returned",
+    reviewedAt: new Date(),
+    reviewedBy: user.email,
+    reviewNote: cleanNote(body.note),
+  };
+  const [updated] = card
+    ? await db.update(weeklyTimecards).set(review).where(eq(weeklyTimecards.id, card.id)).returning()
+    : await db
+        .insert(weeklyTimecards)
+        .values({ employeeId, weekStart, ...review })
+        .onConflictDoUpdate({ target: [weeklyTimecards.employeeId, weeklyTimecards.weekStart], set: review })
+        .returning();
   return json(updated);
 }
 

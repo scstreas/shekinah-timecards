@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Mail, Pencil, Plus, Send, Trash2, UserPlus, Users, X } from 'lucide-react'
+import { Clock3, Mail, Pencil, Plus, Send, Trash2, UserPlus, Users, X } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { payrollTotals } from '../lib/pay.js'
 import { displayName, formatFte, formatMoney, formatSalary } from '../lib/format.js'
@@ -106,7 +106,7 @@ const FILTERS = [
   ['all', 'All'],
 ]
 
-export default function Employees() {
+export default function Employees({ onEnterTime }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -164,7 +164,7 @@ export default function Employees() {
         <div className="panel-heading">
           <div>
             <h2 className="panel-title">Employees</h2>
-            <p className="panel-subtitle">Add staff, set their pay and FTE, and email them an invitation to sign in. Only non-exempt staff enter timecards and appear on payroll.</p>
+            <p className="panel-subtitle">Add staff, set their pay and FTE, and email them an invitation to sign in. You can enter time for non-exempt staff right away, even before inviting them. Only non-exempt staff keep timecards and appear on payroll.</p>
           </div>
           {!adding && (
             <button type="button" className="primary-button compact" onClick={() => { setAdding(true); setEditing(null) }}>
@@ -266,6 +266,11 @@ export default function Employees() {
                           {canInvite && (
                             <button type="button" className="secondary-button small-button" disabled={Boolean(busy)} onClick={() => invite(employee)}>
                               <Send size={14} aria-hidden="true" /> {busy === employee.id ? 'Sending…' : employee.status === 'invited' ? 'Resend invite' : 'Send invite'}
+                            </button>
+                          )}
+                          {onEnterTime && employee.active && employee.nonExempt && (
+                            <button type="button" className="secondary-button small-button" disabled={Boolean(busy)} onClick={() => onEnterTime(employee.id)} title="Open this employee’s timecard on the Payroll tab">
+                              <Clock3 size={14} aria-hidden="true" /> Enter time
                             </button>
                           )}
                           <button type="button" className="icon-button small" onClick={() => { setEditing(employee.id); setAdding(false) }} aria-label={`Edit ${displayName(employee)}`} disabled={Boolean(busy)}>

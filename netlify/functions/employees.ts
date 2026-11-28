@@ -7,8 +7,8 @@
 import { admin } from "@netlify/identity";
 import { asc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/index.ts";
-import { employees, timeEntries, timecards, weeklyTimecards } from "../../db/schema.ts";
-import { HttpError, authenticate, handleError, json, readBody, requireAdmin, upsertEmployee } from "../shared/auth.ts";
+import { employees, timeEntries, weeklyTimecards } from "../../db/schema.ts";
+import { HttpError, authenticate, handleError, json, readBody, rekeyEmployee, requireAdmin, upsertEmployee } from "../shared/auth.ts";
 
 type Employee = typeof employees.$inferSelect;
 type IdentityUser = Awaited<ReturnType<typeof admin.getUser>>;
@@ -96,35 +96,6 @@ async function assertEmailFree(email: string, exceptId?: string) {
   if (rows.some((r) => r.id !== exceptId)) throw new HttpError(409, `Another employee already uses ${email}.`);
 }
 
-/**
- * Moves an employee record (and its hours and approvals) to a new Identity user ID. Used when a
- * pending employee is invited, or when someone whose sign-in account was deleted is invited again.
- */
-async function rekeyEmployee(person: Employee, identityId: string) {
-  if (person.id === identityId) return;
-  await db.transaction(async (tx) => {
-    const [existing] = await tx.select().from(employees).where(eq(employees.id, identityId));
-    if (existing) {
-      await tx
-        .update(employees)
-        .set({
-          fullName: existing.fullName ?? person.fullName,
-          annualSalary: person.annualSalary ?? existing.annualSalary,
-          fte: person.fte,
-          active: person.active,
-          nonExempt: person.nonExempt,
-        })
-        .where(eq(employees.id, identityId));
-    } else {
-      await tx.insert(employees).values({ ...person, id: identityId });
-    }
-    await tx.update(timeEntries).set({ employeeId: identityId }).where(eq(timeEntries.employeeId, person.id));
-    await tx.update(weeklyTimecards).set({ employeeId: identityId }).where(eq(weeklyTimecards.employeeId, person.id));
-    await tx.update(timecards).set({ employeeId: identityId }).where(eq(timecards.employeeId, person.id));
-    await tx.delete(employees).where(eq(employees.id, person.id));
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -149,13 +120,15 @@ async function listEmployees() {
     }
   }
 
-  const [rows, hours] = await Promise.all([
+  const [rows, hours, cardRows] = await Promise.all([
     db.select().from(employees).orderBy(asc(employees.fullName), asc(employees.email)),
     db
       .select({ employeeId: timeEntries.employeeId, count: sql<number>`count(*)::int` })
       .from(timeEntries)
       .groupBy(timeEntries.employeeId),
+    db.selectDistinct({ employeeId: weeklyTimecards.employeeId }).from(weeklyTimecards),
   ]);
+  const cardOwners = new Set(cardRows.map((r) => r.employeeId));
   const byId = new Map((identityUsers ?? []).map((u) => [u.id, u]));
   const entryCounts = new Map(hours.map((h) => [h.employeeId, Number(h.count)]));
 
@@ -181,7 +154,7 @@ async function listEmployees() {
         status,
         invitedAt: account?.invitedAt ?? null,
         lastSignInAt: account?.lastSignInAt ?? null,
-        hasEntries: (entryCounts.get(person.id) ?? 0) > 0,
+        hasEntries: (entryCounts.get(person.id) ?? 0) > 0 || cardOwners.has(person.id),
       };
     }),
   });
@@ -290,6 +263,13 @@ async function deleteEmployee(id: string) {
   const person = await findEmployee(id);
   if (!isPending(person.id)) {
     throw new HttpError(409, "Only employees who haven't been invited yet can be deleted. Make them inactive instead.");
+  }
+  const [[entry], [card]] = await Promise.all([
+    db.select({ id: timeEntries.id }).from(timeEntries).where(eq(timeEntries.employeeId, id)).limit(1),
+    db.select({ id: weeklyTimecards.id }).from(weeklyTimecards).where(eq(weeklyTimecards.employeeId, id)).limit(1),
+  ]);
+  if (entry || card) {
+    throw new HttpError(409, "This employee has hours on their timecard, so they can't be deleted. Make them inactive instead.");
   }
   await db.delete(employees).where(eq(employees.id, id));
   return json({ ok: true });

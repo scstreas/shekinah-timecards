@@ -23,6 +23,9 @@ export default function Portal({ me, onLogout, onProfileChange }) {
   // Only non-exempt (hourly) staff keep timecards.
   const keepsTime = me.employee?.nonExempt !== false
   const [tab, setTab] = useState(isAdmin ? 'staff' : 'mine')
+  // Set when "Enter time" is chosen on the Employees tab, to open that person's timecard on Payroll.
+  const [openEmployee, setOpenEmployee] = useState(null)
+  const showTab = (next) => { setOpenEmployee(null); setTab(next) }
   const firstName = (me.user.name || '').split(' ')[0]
 
   return (
@@ -50,17 +53,17 @@ export default function Portal({ me, onLogout, onProfileChange }) {
 
         {isAdmin && (
           <div className="tab-bar" role="tablist" aria-label="Portal sections">
-            <button type="button" role="tab" aria-selected={tab === 'staff'} className={tab === 'staff' ? 'is-active' : ''} onClick={() => setTab('staff')}>
+            <button type="button" role="tab" aria-selected={tab === 'staff'} className={tab === 'staff' ? 'is-active' : ''} onClick={() => showTab('staff')}>
               <ClipboardCheck size={17} aria-hidden="true" /> Payroll
             </button>
-            <button type="button" role="tab" aria-selected={tab === 'employees'} className={tab === 'employees' ? 'is-active' : ''} onClick={() => setTab('employees')}>
+            <button type="button" role="tab" aria-selected={tab === 'employees'} className={tab === 'employees' ? 'is-active' : ''} onClick={() => showTab('employees')}>
               <Users size={17} aria-hidden="true" /> Employees
             </button>
-            <button type="button" role="tab" aria-selected={tab === 'holidays'} className={tab === 'holidays' ? 'is-active' : ''} onClick={() => setTab('holidays')}>
+            <button type="button" role="tab" aria-selected={tab === 'holidays'} className={tab === 'holidays' ? 'is-active' : ''} onClick={() => showTab('holidays')}>
               <CalendarOff size={17} aria-hidden="true" /> Holidays
             </button>
             {keepsTime && (
-              <button type="button" role="tab" aria-selected={tab === 'mine'} className={tab === 'mine' ? 'is-active' : ''} onClick={() => setTab('mine')}>
+              <button type="button" role="tab" aria-selected={tab === 'mine'} className={tab === 'mine' ? 'is-active' : ''} onClick={() => showTab('mine')}>
                 <Clock3 size={17} aria-hidden="true" /> My time
               </button>
             )}
@@ -68,8 +71,8 @@ export default function Portal({ me, onLogout, onProfileChange }) {
         )}
 
         <div role={isAdmin ? 'tabpanel' : undefined}>
-          {isAdmin && tab === 'staff' ? <AdminView />
-            : isAdmin && tab === 'employees' ? <Employees />
+          {isAdmin && tab === 'staff' ? <AdminView key={openEmployee ?? 'payroll'} initialEmployee={openEmployee} />
+            : isAdmin && tab === 'employees' ? <Employees onEnterTime={(id) => { setOpenEmployee(id); setTab('staff') }} />
             : isAdmin && tab === 'holidays' ? <Holidays />
             : isAdmin ? <AdminView />
             : keepsTime ? <MyTime me={me} onProfileChange={onProfileChange} />

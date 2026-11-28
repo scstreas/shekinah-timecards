@@ -82,6 +82,13 @@ export default function Timecard({ employeeId, adminMode = false, weekStart, onW
 
   async function review(action) {
     if (action === 'return' && !note.trim() && !window.confirm('Return this timecard without a note?')) return
+    if (action === 'approve' && timecard?.status !== 'submitted') {
+      const who = displayName(employee)
+      const message = employee.notInvited
+        ? `Approve this week for ${who}? It will count as approved on payroll.`
+        : `${who} hasn’t submitted this week. Approve it anyway?`
+      if (!window.confirm(message)) return
+    }
     await runAction(() => api('POST', '/api/admin/review', { employeeId: employee.id, weekStart, action, note }))
     setNote('')
   }
@@ -155,26 +162,37 @@ export default function Timecard({ employeeId, adminMode = false, weekStart, onW
         )}
 
         {data && adminMode && (
-          timecard && timecard.status !== 'returned' ? (
-            <div className="review-box">
+          <div className="review-box">
+            {employee?.notInvited && !timecard && (
+              <p className="muted-note">{displayName(employee)} hasn’t been invited yet, so you can fill in and approve their timecard for them. Their hours stay with them once they’re invited and sign in.</p>
+            )}
+            {timecard?.status === 'returned' && <p className="muted-line">Returned to the staff member for changes.</p>}
+            {timecard?.status !== 'returned' && (timecard || !employee?.notInvited) && (
               <label className="stack-field">
                 <span>Note to staff member (optional)</span>
                 <input type="text" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Please add Tuesday’s staff meeting" />
               </label>
-              <div className="panel-actions">
-                {timecard.status === 'submitted' && (
-                  <button type="button" className="primary-button compact" disabled={busy || hasOpen || dirty} onClick={() => review('approve')}>
-                    <Check size={16} aria-hidden="true" /> Approve week
-                  </button>
-                )}
+            )}
+            {!timecard && !employee?.notInvited && <p className="muted-line">This week hasn’t been submitted yet.</p>}
+            <div className="panel-actions">
+              {timecard?.status !== 'approved' && weekStart <= today() && (
+                <button
+                  type="button"
+                  className={timecard?.status === 'submitted' || employee?.notInvited ? 'primary-button compact' : 'secondary-button'}
+                  disabled={busy || hasOpen || dirty}
+                  onClick={() => review('approve')}
+                >
+                  <Check size={16} aria-hidden="true" /> {timecard?.status === 'submitted' ? 'Approve week' : employee?.notInvited ? 'Approve week' : 'Approve without submission'}
+                </button>
+              )}
+              {timecard && timecard.status !== 'returned' && (
                 <button type="button" className="secondary-button" disabled={busy || dirty} onClick={() => review('return')}>
                   <Undo2 size={16} aria-hidden="true" /> {timecard.status === 'approved' ? 'Reopen for changes' : 'Return for changes'}
                 </button>
-              </div>
+              )}
+              {dirty && <span className="action-hint">Save your changes before approving.</span>}
             </div>
-          ) : (
-            <p className="muted-line">{timecard ? 'Returned to the staff member for changes.' : 'This week hasn’t been submitted yet.'}</p>
-          )
+          </div>
         )}
       </section>
 
