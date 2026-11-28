@@ -85,7 +85,8 @@ export async function upsertEmployee(user: AuthUser) {
   }
   const [row] = await db
     .insert(employees)
-    .values({ id: user.id, email: user.email, fullName: user.name })
+    // Administrators are assumed exempt (no timecards) until someone marks them otherwise.
+    .values({ id: user.id, email: user.email, fullName: user.name, nonExempt: !user.isAdmin })
     .onConflictDoUpdate({
       target: employees.id,
       set: {

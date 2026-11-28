@@ -65,7 +65,26 @@ const publicEmployee = (person: Employee) => ({
   annualSalary: person.annualSalary,
   fte: person.fte,
   active: person.active,
+  nonExempt: person.nonExempt,
 });
+
+/** Exempt staff don't keep timecards, so their hours can't be entered or submitted. */
+function assertNonExempt(person: Employee, actingForOther: boolean) {
+  if (!person.nonExempt) {
+    throw new HttpError(
+      409,
+      actingForOther
+        ? "This employee is exempt, so they don't keep timecards. Mark them non-exempt on the Employees tab first."
+        : "Your position is exempt, so you don't need to enter timecards.",
+    );
+  }
+}
+
+async function findSelf(user: AuthUser) {
+  const [person] = await db.select().from(employees).where(eq(employees.id, user.id));
+  if (!person) throw new HttpError(404, "Your employee record wasn't found.");
+  return person;
+}
 
 /** The employee whose timecard a request is about: yourself, or anyone if you're an administrator. */
 async function resolveEmployee(user: AuthUser, requestedId: unknown) {
@@ -188,6 +207,7 @@ async function saveWeek(user: AuthUser, req: Request) {
   const end = weekEnd(weekStart);
   const person = await resolveEmployee(user, body.employeeId);
   const actingForOther = person.id !== user.id;
+  assertNonExempt(person, actingForOther);
   if (person.id.startsWith("pending:")) {
     throw new HttpError(409, "Send this employee's invitation before entering time for them.");
   }
@@ -283,6 +303,7 @@ async function saveWeek(user: AuthUser, req: Request) {
 }
 
 async function clockIn(user: AuthUser, req: Request) {
+  assertNonExempt(await findSelf(user), false);
   if (await getOpenEntry(user.id)) throw new HttpError(409, "You're already clocked in.");
   const now = new Date();
   const workDate = localDate(now, timeZoneOf(req));
@@ -314,6 +335,7 @@ async function clockOut(user: AuthUser) {
 async function submitWeek(user: AuthUser, req: Request) {
   const body = await readBody(req);
   const weekStart = requireWeek(body.weekStart);
+  assertNonExempt(await findSelf(user), false);
   if (weekStart > localDate(new Date(), timeZoneOf(req))) throw new HttpError(400, "This week hasn't started yet.");
   const entries = await entriesBetween([user.id], weekStart, weekEnd(weekStart));
   if (entries.some((e) => !e.clockOut)) throw new HttpError(400, "Clock out before submitting this week's timecard.");
@@ -356,8 +378,12 @@ async function payrollRows(payDate: string) {
     db.select({ employeeId: timeEntries.employeeId }).from(timeEntries).where(isNull(timeEntries.clockOut)),
   ]);
   const openSet = new Set(openNow.map((r) => r.employeeId));
-  const rows = staff.flatMap((person) => {
-    const mine = entries.filter((e) => e.employeeId === person.id);
+  // Exempt staff (such as the administrator) don't keep timecards and are left off payroll.
+  const payrollStaff = staff.filter((person) => person.nonExempt);
+  const included = new Set(payrollStaff.map((person) => person.id));
+  const payrollEntries = entries.filter((e) => included.has(e.employeeId));
+  const rows = payrollStaff.flatMap((person) => {
+    const mine = payrollEntries.filter((e) => e.employeeId === person.id);
     // Inactive staff only appear for payrolls they have hours in; pending (not yet invited) staff
     // appear so their pay setup can be checked.
     if (!person.active && !mine.length) return [];
@@ -377,7 +403,7 @@ async function payrollRows(payDate: string) {
       }),
     }];
   });
-  return { weeks, rows, entries, staff };
+  return { weeks, rows, entries: payrollEntries, staff: payrollStaff };
 }
 
 async function adminPayroll(url: URL) {

@@ -758,6 +758,7 @@ select, textarea { font: inherit; }
 .employee-name strong { display: flex; align-items: center; gap: 8px; font-size: .92rem; }
 .employee-name small { color: var(--muted); font-size: .76rem; }
 .role-chip.small { padding: 1px 6px; font-size: .64rem; }
+.exempt-chip { background: #fdebe3; color: #a8360d; }
 .row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .small-button { min-height: 34px; padding: 4px 10px; font-size: .78rem; white-space: nowrap; }
 

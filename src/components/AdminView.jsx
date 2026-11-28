@@ -275,7 +275,7 @@ export default function AdminView() {
             <div className="empty-state">
               <div className="empty-icon"><Users size={26} aria-hidden="true" /></div>
               <h3>{rows.length ? 'Nothing here' : 'No staff yet'}</h3>
-              <p>{rows.length ? 'No timecards match this filter.' : 'Staff appear here after they accept their invitation and sign in for the first time.'}</p>
+              <p>{rows.length ? 'No timecards match this filter.' : 'Non-exempt staff appear here after they accept their invitation and sign in for the first time. Exempt staff are left off payroll.'}</p>
             </div>
           )}
         </section>

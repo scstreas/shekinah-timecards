@@ -22,6 +22,7 @@ function EmployeeForm({ employee, onSave, onCancel, onDelete, busy }) {
   const [salary, setSalary] = useState(employee?.annualSalary ?? '')
   const [fte, setFte] = useState(fteToPercent(employee?.fte))
   const [active, setActive] = useState(employee?.active ?? true)
+  const [nonExempt, setNonExempt] = useState(employee?.nonExempt ?? true)
   const [sendInvite, setSendInvite] = useState(true)
 
   const hourly = payrollTotals([], { annualSalary: salary === '' ? null : Number(salary), fte: Number(fte) / 100 }).hourlyRate
@@ -33,6 +34,7 @@ function EmployeeForm({ employee, onSave, onCancel, onDelete, busy }) {
       email,
       annualSalary: salary === '' ? null : Number(salary),
       fte: Number(fte) / 100,
+      nonExempt,
       ...(isNew ? { sendInvite } : { active }),
     })
   }
@@ -67,6 +69,10 @@ function EmployeeForm({ employee, onSave, onCancel, onDelete, busy }) {
         Hourly rate for overtime: <strong>{hourly ? formatMoney(hourly) : '—'}</strong> (annual salary ÷ (2080 × FTE)).
         {!isNew && employee.status !== 'not_invited' && ' Changing the email also changes the address they sign in with.'}
       </p>
+      <label className="check-field">
+        <input type="checkbox" checked={nonExempt} onChange={(e) => setNonExempt(e.target.checked)} />
+        <span>Non-exempt (enters weekly timecards and appears on the Payroll tab)</span>
+      </label>
       <div className="employee-form-actions">
         {isNew ? (
           <label className="check-field">
@@ -158,7 +164,7 @@ export default function Employees() {
         <div className="panel-heading">
           <div>
             <h2 className="panel-title">Employees</h2>
-            <p className="panel-subtitle">Add staff, set their pay and FTE, and email them an invitation to sign in.</p>
+            <p className="panel-subtitle">Add staff, set their pay and FTE, and email them an invitation to sign in. Only non-exempt staff enter timecards and appear on payroll.</p>
           </div>
           {!adding && (
             <button type="button" className="primary-button compact" onClick={() => { setAdding(true); setEditing(null) }}>
@@ -237,7 +243,11 @@ export default function Employees() {
                     <tr key={employee.id} className={employee.active ? '' : 'is-inactive'}>
                       <th scope="row">
                         <span className="employee-name">
-                          <strong>{displayName(employee)}{employee.isAdmin && <span className="role-chip small">Admin</span>}</strong>
+                          <strong>
+                            {displayName(employee)}
+                            {employee.isAdmin && <span className="role-chip small">Admin</span>}
+                            {!employee.nonExempt && <span className="role-chip small exempt-chip" title="Exempt: no timecards, not on payroll">Exempt</span>}
+                          </strong>
                           <small>{employee.email}</small>
                         </span>
                       </th>

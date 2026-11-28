@@ -112,6 +112,7 @@ async function rekeyEmployee(person: Employee, identityId: string) {
           annualSalary: person.annualSalary ?? existing.annualSalary,
           fte: person.fte,
           active: person.active,
+          nonExempt: person.nonExempt,
         })
         .where(eq(employees.id, identityId));
     } else {
@@ -138,7 +139,12 @@ async function listEmployees() {
     if (missing.length) {
       await db
         .insert(employees)
-        .values(missing.map((u) => ({ id: u.id, email: u.email!, fullName: (u.userMetadata?.full_name as string) || null })))
+        .values(missing.map((u) => ({
+          id: u.id,
+          email: u.email!,
+          fullName: (u.userMetadata?.full_name as string) || null,
+          nonExempt: !u.roles?.includes("admin"),
+        })))
         .onConflictDoNothing();
     }
   }
@@ -170,6 +176,7 @@ async function listEmployees() {
         annualSalary: person.annualSalary,
         fte: person.fte,
         active: person.active,
+        nonExempt: person.nonExempt,
         isAdmin: Boolean(account?.roles?.includes("admin")),
         status,
         invitedAt: account?.invitedAt ?? null,
@@ -195,6 +202,7 @@ async function createEmployee(req: Request) {
       fullName,
       annualSalary: cleanSalary(body.annualSalary),
       fte: body.fte !== undefined ? cleanFte(body.fte) : 1,
+      nonExempt: body.nonExempt !== undefined ? Boolean(body.nonExempt) : true,
     })
     .returning();
 
@@ -222,6 +230,7 @@ async function updateEmployee(req: Request, id: string, actingUserId: string) {
   }
   if (body.annualSalary !== undefined) set.annualSalary = cleanSalary(body.annualSalary);
   if (body.fte !== undefined) set.fte = cleanFte(body.fte);
+  if (body.nonExempt !== undefined) set.nonExempt = Boolean(body.nonExempt);
   if (body.active !== undefined) {
     if (!body.active && id === actingUserId) throw new HttpError(400, "You can't make your own account inactive.");
     set.active = Boolean(body.active);
