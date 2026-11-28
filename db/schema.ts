@@ -16,6 +16,9 @@ export const employees = pgTable("employees", {
   fte: numeric({ precision: 5, scale: 4, mode: "number" }).notNull().default(1),
   // Inactive staff (e.g. no longer at the school) are hidden from payroll and can't sign in.
   active: boolean().notNull().default(true),
+  // Non-exempt (hourly / overtime-eligible) staff enter weekly timecards and appear on the payroll
+  // page. Exempt staff, such as the administrator, don't track hours and are left off payroll.
+  nonExempt: boolean("non_exempt").notNull().default(true),
 });
 
 // A single block of worked time. `clockOut` is null while the employee is clocked in.
