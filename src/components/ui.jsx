@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CalendarDays, ChevronLeft, ChevronRight, CircleAlert, Info, X } from 'lucide-react'
-import { WEEKDAY_NAMES, addDays, payrollForWeek, payrollOnOrAfter, weekDays, weekEnd, weekStartFor } from '../lib/calendar.js'
+import {
+  WEEKDAY_NAMES, addDays, payrollForWeek, payrollOnOrAfter, shiftPayroll, weekDays, weekEnd, weekStartFor, weeksForPayroll,
+} from '../lib/calendar.js'
 import { payrollTotals, WEEKLY_OVERTIME_THRESHOLD } from '../lib/pay.js'
 import {
   formatFte, formatHours, formatMoney, formatRange, formatSalary, formatSheetDate, formatShortDate, statusLabel, toDateInput,
@@ -312,7 +314,10 @@ export function WeekSheet({ weekStart, entries, holidays = [], editable, onSave,
 // Payroll summary — the right-hand side of the spreadsheet.
 // ---------------------------------------------------------------------------
 
-export function PayrollSummary({ payroll, employee, weekStart, liveMinutes, onSelectWeek, compact }) {
+export function PayrollSummary({ payroll, employee, weekStart, liveMinutes, onSelectWeek, onSelectPayroll, compact }) {
+  const previousPayroll = shiftPayroll(payroll.payDate, -1)
+  const nextPayroll = shiftPayroll(payroll.payDate, 1)
+  const hasNextPayroll = weeksForPayroll(nextPayroll)[0] <= currentWeek()
   const minutes = payroll.weeks.map((w) => (w.weekStart === weekStart && liveMinutes !== undefined ? liveMinutes : w.minutes))
   const t = payrollTotals(minutes, employee ?? {})
 
@@ -324,6 +329,22 @@ export function PayrollSummary({ payroll, employee, weekStart, liveMinutes, onSe
           <h2 id="payroll-summary-title">Payroll {formatSheetDate(payroll.payDate)}</h2>
           <p>{formatRange(payroll.weeks[0].weekStart, payroll.weeks[payroll.weeks.length - 1].weekEnd)}</p>
         </div>
+        {onSelectPayroll && (
+          <div className="payroll-summary-nav">
+            <button
+              type="button" className="icon-button small" onClick={() => onSelectPayroll(previousPayroll)}
+              aria-label={`Previous payroll (${formatShortDate(previousPayroll)})`} title="Previous payroll"
+            >
+              <ChevronLeft size={17} aria-hidden="true" />
+            </button>
+            <button
+              type="button" className="icon-button small" onClick={() => onSelectPayroll(nextPayroll)} disabled={!hasNextPayroll}
+              aria-label={`Next payroll (${formatShortDate(nextPayroll)})`} title="Next payroll"
+            >
+              <ChevronRight size={17} aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
 
       <table className="ledger">

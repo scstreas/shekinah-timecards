@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Send, Undo2 } from 'lucide-react'
 import { api } from '../lib/api.js'
-import { weekEnd } from '../lib/calendar.js'
+import { weekEnd, weeksForPayroll } from '../lib/calendar.js'
 import { displayName, formatFte, formatSheetDate } from '../lib/format.js'
 import { ErrorBanner, Instructions, PayrollSummary, StatusPill, WeekNav, WeekSheet, today } from './ui.jsx'
 
@@ -12,24 +12,31 @@ import { ErrorBanner, Instructions, PayrollSummary, StatusPill, WeekNav, WeekShe
  * `adminMode` shows approve/return controls and lets the sheet be edited even after submission.
  */
 export default function Timecard({ employeeId, adminMode = false, weekStart, onWeekChange, reloadKey, onDirtyChange, onChanged }) {
-  const [data, setData] = useState(null)
+  const [loaded, setLoaded] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [liveMinutes, setLiveMinutes] = useState(undefined)
   const [note, setNote] = useState('')
   const dirtyRef = useRef(false)
+  const latestQuery = useRef('')
 
   const query = `/api/week?start=${weekStart}${employeeId ? `&employee=${encodeURIComponent(employeeId)}` : ''}`
+  latestQuery.current = query
   const load = useCallback(async () => {
     try {
-      setData(await api('GET', query))
+      const result = await api('GET', query)
+      if (latestQuery.current === query) setLoaded(result) // ignore answers for a week we've already left
     } catch (err) {
-      setError(err.message)
+      if (latestQuery.current === query) setError(err.message)
     }
   }, [query])
 
-  useEffect(() => { setData(null); setLiveMinutes(undefined); load() }, [load])
+  // Only show data for the week (and person) being asked for. Right after switching weeks the previous
+  // week's data is still in state, and drawing it under the new week's dates used to blank the page.
+  const data = loaded && loaded.weekStart === weekStart && (!employeeId || loaded.employee?.id === employeeId) ? loaded : null
+
+  useEffect(() => { setLoaded(null); setLiveMinutes(undefined); load() }, [load])
   useEffect(() => { if (reloadKey) load() }, [reloadKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleDirty = useCallback((value) => {
@@ -134,6 +141,7 @@ export default function Timecard({ employeeId, adminMode = false, weekStart, onW
           <p className="muted-line">Loading timecard…</p>
         ) : (
           <WeekSheet
+            key={weekStart}
             weekStart={weekStart}
             entries={data.entries}
             holidays={data.holidays}
@@ -204,6 +212,7 @@ export default function Timecard({ employeeId, adminMode = false, weekStart, onW
             weekStart={weekStart}
             liveMinutes={liveMinutes}
             onSelectWeek={changeWeek}
+            onSelectPayroll={(payDate) => changeWeek(weeksForPayroll(payDate)[0])}
           />
         )}
         <Instructions />

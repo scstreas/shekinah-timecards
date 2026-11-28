@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, Users } from 'lucide-react'
 import { api, download, timeZone } from '../lib/api.js'
-import { payrollForWeek, shiftPayroll } from '../lib/calendar.js'
+import { payrollForWeek, shiftPayroll, weeksForPayroll } from '../lib/calendar.js'
 import { payrollTotals } from '../lib/pay.js'
 import {
   displayName, formatFte, formatHours, formatLongDate, formatMoney, formatRange, formatSalary, formatShortDate,
@@ -104,8 +104,7 @@ function PaySettings({ employee, onSaved }) {
   )
 }
 
-function StaffDetail({ employee, firstWeek, onBack, onChanged }) {
-  const [weekStart, setWeekStart] = useState(firstWeek)
+function StaffDetail({ employee, weekStart, onWeekChange, onDirtyChange, onBack, onChanged }) {
   const [reloadKey, setReloadKey] = useState(0)
 
   return (
@@ -126,8 +125,9 @@ function StaffDetail({ employee, firstWeek, onBack, onChanged }) {
         employeeId={employee.id}
         adminMode
         weekStart={weekStart}
-        onWeekChange={setWeekStart}
+        onWeekChange={onWeekChange}
         reloadKey={reloadKey}
+        onDirtyChange={onDirtyChange}
         onChanged={onChanged}
       />
     </div>
@@ -143,10 +143,33 @@ const FILTERS = [
 
 export default function AdminView({ initialEmployee = null }) {
   const [payDate, setPayDate] = useState(currentPayroll())
+  // The week open in a staff member's timecard. It always belongs to `payDate`: moving to a week in
+  // another payroll moves the payroll too, and choosing a payroll opens its first week.
+  const [weekStart, setWeekStart] = useState(() => weeksForPayroll(currentPayroll())[0])
   const [data, setData] = useState(null)
   const [selected, setSelected] = useState(initialEmployee)
   const [filter, setFilter] = useState('all')
   const [error, setError] = useState('')
+  const dirtyRef = useRef(false)
+  const lastEmployee = useRef(null)
+  const handleDirty = useCallback((value) => { dirtyRef.current = value }, [])
+
+  function changeWeek(next) {
+    setWeekStart(next)
+    setPayDate(payrollForWeek(next))
+  }
+
+  function changePayroll(next) {
+    if (selected && dirtyRef.current && !window.confirm('You have unsaved changes on this week. Leave without saving?')) return
+    dirtyRef.current = false
+    setPayDate(next)
+    setWeekStart(weeksForPayroll(next)[0])
+  }
+
+  function openStaff(id) {
+    setSelected(id)
+    setWeekStart(weeksForPayroll(payDate)[0])
+  }
 
   const load = useCallback(async () => {
     try {
@@ -179,12 +202,17 @@ export default function AdminView({ initialEmployee = null }) {
   const sum = (key) => rows.reduce((total, r) => total + (r.totals[key] ?? 0), 0)
   const visible = rows.filter((r) => filter === 'all' || r.status.key === filter)
   const selectedRow = rows.find((r) => r.employee.id === selected)
+  // Keep the staff member open while another payroll loads, or for a payroll they aren't listed on.
+  if (selectedRow) lastEmployee.current = selectedRow.employee
+  const detailEmployee = selected
+    ? selectedRow?.employee ?? (lastEmployee.current?.id === selected ? lastEmployee.current : null)
+    : null
 
   return (
     <div className="admin-view">
       <section className="panel">
         <div className="panel-heading admin-heading">
-          <PayrollNav payDate={payDate} data={data?.payDate === payDate ? data : null} onChange={(p) => { setPayDate(p); setSelected(null) }} />
+          <PayrollNav payDate={payDate} data={data?.payDate === payDate ? data : null} onChange={changePayroll} />
           <button type="button" className="secondary-button" onClick={exportCsv} disabled={!rows.length}>
             <Download size={16} aria-hidden="true" /> Export payroll CSV
           </button>
@@ -200,12 +228,14 @@ export default function AdminView({ initialEmployee = null }) {
 
       <ErrorBanner message={error} onDismiss={() => setError('')} />
 
-      {selectedRow ? (
+      {detailEmployee ? (
         <StaffDetail
-          key={`${selectedRow.employee.id}-${payDate}`}
-          employee={selectedRow.employee}
-          firstWeek={data.weeks[0].weekStart}
-          onBack={() => setSelected(null)}
+          key={detailEmployee.id}
+          employee={detailEmployee}
+          weekStart={weekStart}
+          onWeekChange={changeWeek}
+          onDirtyChange={handleDirty}
+          onBack={() => { dirtyRef.current = false; setSelected(null) }}
           onChanged={load}
         />
       ) : (
@@ -245,7 +275,7 @@ export default function AdminView({ initialEmployee = null }) {
                     return (
                       <tr key={row.employee.id}>
                         <th scope="row">
-                          <button type="button" className="staff-link" onClick={() => setSelected(row.employee.id)}>
+                          <button type="button" className="staff-link" onClick={() => openStaff(row.employee.id)}>
                             <strong>{displayName(row.employee)}{row.clockedIn && <span className="live-dot" title="Clocked in now" aria-label="Clocked in now" />}</strong>
                             <small>{row.employee.email}{row.employee.notInvited && ' · not invited'}</small>
                           </button>
