@@ -1,13 +1,3 @@
 [build]
   command = "npm run build"
   publish = "dist"
-
-[[redirects]]
-  from = "/preview/employee"
-  to = "/index.html"
-  status = 200
-
-[[redirects]]
-  from = "/preview/administrator"
-  to = "/index.html"
-  status = 200

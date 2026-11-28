@@ -1,18 +1,48 @@
 # Shekinah Christian School – Employee Timecards
 
-This React and Vite app is an **interface preview only**. The sign-in form validates sample input locally and does not submit or store it. The employee and administrator previews are public demonstration screens, not authenticated routes.
+A mobile-friendly timecard portal for Shekinah Christian School staff, built with React + Vite and running entirely on Netlify:
 
-## Run locally
+- **Sign-in:** Netlify Identity (invite only)
+- **Data:** Netlify Database (managed Postgres) via Drizzle ORM
+- **API:** Netlify Server (`netlify/server/index.ts`, serves `/api/*`)
+
+## What it does
+
+**Staff**
+- Clock in / clock out with a live timer, and record unpaid break minutes when clocking out.
+- Add, edit, or delete entries by hand (for forgotten punches, meetings, field trips, and so on).
+- View hours by pay period and submit the timecard for approval. A submitted timecard can be withdrawn to make changes until it's approved.
+
+**Administrators** (users with the `admin` role) also get a **Staff timecards** tab:
+- See every staff member's hours and timecard status for any pay period, and who is clocked in right now.
+- Open a staff member's timecard to approve it, return it with a note, or fix entries. Admin changes are labeled on the entry.
+- Export the pay period as a CSV for payroll.
+
+**Pay periods** are semi-monthly: the 1st–15th (payday the 15th) and the 16th–end of month (payday the 30th, or the last day of shorter months).
+
+## Setting up accounts
+
+1. Open Manage and search for **Identity**. Set registration to **Invite only**.
+2. Invite yourself, accept the email invitation, then give your user the **`admin`** role in the Identity user list.
+3. Invite each staff member by email. They choose their name and password from the invitation link, then appear in the admin dashboard after their first sign-in.
+
+For extra safety, the API rejects any account that wasn't created from an invitation (unless it has the `admin` role).
+
+## Local development
 
 ```sh
 npm ci
-npm run dev
+netlify dev
 ```
 
-Open `/` for the sign-in form, `/preview/employee` for the employee home, or `/preview/administrator` for the administrator dashboard.
+Netlify Identity doesn't run under `netlify dev`, so sign-in only works on a deployed site (including Deploy Previews).
 
-## Deploy on Netlify
+## Database changes
 
-Netlify uses `npm run build` and publishes `dist`. The configuration rewrites both preview paths to the app entry point so they also work on direct visits or refreshes.
+The schema lives in `db/schema.ts`. After changing it, generate a migration:
 
-This version does not read `VITE_SUPABASE_URL` or `VITE_SUPABASE_ANON_KEY`, make authentication requests, or query `public.profiles`. Connect the existing Supabase project in the authentication phase before presenting the portal as a live staff sign-in. No database schema, RLS policies, time tracking, or payroll logic are included.
+```sh
+npx drizzle-kit generate --name describe_the_change
+```
+
+Netlify applies migrations in `netlify/database/migrations/` automatically on deploy.
