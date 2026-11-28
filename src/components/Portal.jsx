@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { BadgeCheck, CalendarOff, ClipboardCheck, Clock3, LogOut, Users } from 'lucide-react'
+import { BadgeCheck, CalendarOff, ClipboardCheck, Clock3, LogOut, Smartphone, Users } from 'lucide-react'
 import { SchoolBrand } from './Brand.jsx'
 import MyTime from './MyTime.jsx'
 import AdminView from './AdminView.jsx'
@@ -18,7 +18,7 @@ function ExemptNotice() {
   )
 }
 
-export default function Portal({ me, onLogout, onProfileChange }) {
+export default function Portal({ me, onLogout, onProfileChange, onPhoneApp }) {
   const isAdmin = me.user.isAdmin
   // Only non-exempt (hourly) staff keep timecards.
   const keepsTime = me.employee?.nonExempt !== false
@@ -35,6 +35,11 @@ export default function Portal({ me, onLogout, onProfileChange }) {
           <SchoolBrand />
           <div className="header-account">
             <span className="header-email">{me.user.email}</span>
+            {keepsTime && onPhoneApp && (
+              <button type="button" className="dashboard-back phone-app-link" onClick={onPhoneApp}>
+                <Smartphone size={17} aria-hidden="true" /> Phone app
+              </button>
+            )}
             <button type="button" className="dashboard-back" onClick={onLogout}>
               <LogOut size={17} aria-hidden="true" /> Sign out
             </button>
