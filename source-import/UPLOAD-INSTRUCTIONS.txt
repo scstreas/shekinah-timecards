@@ -1,6 +1,0 @@
-Upload these two ZIP archives into this folder on the restore/working-timecard-app branch:
-
-1. shekinah-timecards-v0.4-auth-invitations.zip
-2. shekinah-timecards-v0.5-microsoft-365-email-patch.zip
-
-Upload both files in the same GitHub commit. A GitHub Actions workflow will extract the working application, replace the invitation function with the Microsoft Graph version, and commit the restored source to this branch. The main branch is not changed by this process.

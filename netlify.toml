@@ -2,12 +2,10 @@
   command = "npm run build"
   publish = "dist"
 
-[[redirects]]
-  from = "/preview/employee"
-  to = "/index.html"
-  status = 200
+[functions]
+  directory = "netlify/functions"
 
 [[redirects]]
-  from = "/preview/administrator"
+  from = "/*"
   to = "/index.html"
   status = 200
