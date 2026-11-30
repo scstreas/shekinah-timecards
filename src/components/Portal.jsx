@@ -79,7 +79,6 @@ export default function Portal({ me, onLogout, onProfileChange, onPhoneApp }) {
           {isAdmin && tab === 'staff' ? <AdminView key={openEmployee ?? 'payroll'} initialEmployee={openEmployee} />
             : isAdmin && tab === 'employees' ? <Employees onEnterTime={(id) => { setOpenEmployee(id); setTab('staff') }} />
             : isAdmin && tab === 'holidays' ? <Holidays />
-            : isAdmin ? <AdminView />
             : keepsTime ? <MyTime me={me} onProfileChange={onProfileChange} />
             : <ExemptNotice />}
         </div>
