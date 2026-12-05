@@ -748,6 +748,7 @@ select, textarea { font: inherit; }
 .employee-form-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .7fr); gap: 12px; }
 .employee-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .employee-form-actions .muted-note { margin: 0; }
+.employee-heading-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .invitation-composer { display: grid; gap: 12px; }
 .invitation-composer .editor-title, .invitation-composer .muted-note { margin: 0; }
 .invitation-composer .employee-form-actions { margin-top: 0; }

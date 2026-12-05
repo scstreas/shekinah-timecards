@@ -29,6 +29,13 @@ export const employeeInvitations = pgTable("employee_invitations", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
+export const invitationTemplates = pgTable("invitation_templates", {
+  id: integer().primaryKey(),
+  subject: text().notNull(),
+  message: text().notNull(),
+  timecardInstructions: text("timecard_instructions").notNull(),
+});
+
 // A single block of worked time. `clockOut` is null while the employee is clocked in.
 export const timeEntries = pgTable(
   "time_entries",

@@ -8,8 +8,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { admin, getIdentityConfig, verifyRequestOrigin } from "@netlify/identity";
 import { asc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/index.ts";
-import { employeeInvitations, employees, timeEntries, weeklyTimecards } from "../../db/schema.ts";
-import { INVITATION_EXPIRY_DAYS, INVITATION_HASH_KEY, INVITATION_MESSAGE_LIMIT, INVITATION_SUBJECT_LIMIT } from "../../src/lib/invitation.js";
+import { employeeInvitations, employees, invitationTemplates, timeEntries, weeklyTimecards } from "../../db/schema.ts";
+import {
+  DEFAULT_INVITATION_TEMPLATE, EMPLOYEE_NAME_LIMIT, fillInvitationTemplate, INVITATION_EXPIRY_DAYS, INVITATION_HASH_KEY,
+  INVITATION_MESSAGE_LIMIT, INVITATION_SUBJECT_LIMIT,
+} from "../../src/lib/invitation.js";
 import { HttpError, authenticate, handleError, json, readBody, rekeyEmployee, requireAdmin, upsertEmployee } from "../shared/auth.ts";
 import { invitationMailConfigured, sendInvitationMail } from "../shared/invitation-mail.ts";
 
@@ -17,6 +20,7 @@ type Employee = typeof employees.$inferSelect;
 type IdentityUser = Awaited<ReturnType<typeof admin.getUser>>;
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SHARED_TEMPLATE_ID = 1;
 const INVITATION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const isPending = (id: string) => id.startsWith("pending:");
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -74,7 +78,7 @@ function canSetUpAccount(person: Employee, account: IdentityUser | null) {
 }
 
 function cleanName(value: unknown) {
-  const name = typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, 120) : "";
+  const name = typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, EMPLOYEE_NAME_LIMIT) : "";
   return name || null;
 }
 
@@ -138,7 +142,7 @@ async function listEmployees() {
     }
   }
 
-  const [rows, hours, cardRows, invitations] = await Promise.all([
+  const [rows, hours, cardRows, invitations, [template]] = await Promise.all([
     db.select().from(employees).orderBy(asc(employees.fullName), asc(employees.email)),
     db
       .select({ employeeId: timeEntries.employeeId, count: sql<number>`count(*)::int` })
@@ -146,6 +150,8 @@ async function listEmployees() {
       .groupBy(timeEntries.employeeId),
     db.selectDistinct({ employeeId: weeklyTimecards.employeeId }).from(weeklyTimecards),
     db.select({ employeeId: employeeInvitations.employeeId, sentAt: employeeInvitations.sentAt, expiresAt: employeeInvitations.expiresAt }).from(employeeInvitations),
+    db.select({ subject: invitationTemplates.subject, message: invitationTemplates.message, timecardInstructions: invitationTemplates.timecardInstructions })
+      .from(invitationTemplates).where(eq(invitationTemplates.id, SHARED_TEMPLATE_ID)),
   ]);
   const cardOwners = new Set(cardRows.map((r) => r.employeeId));
   const byId = new Map((identityUsers ?? []).map((u) => [u.id, u]));
@@ -155,6 +161,7 @@ async function listEmployees() {
   return json({
     identityAvailable: identityUsers !== null,
     invitationMailConfigured: invitationMailConfigured(),
+    invitationTemplate: template ?? DEFAULT_INVITATION_TEMPLATE,
     employees: rows.map((person) => {
       const account = byId.get(person.id);
       const invitation = invitationByEmployee.get(person.id);
@@ -266,16 +273,45 @@ async function updateEmployee(req: Request, id: string, actingUserId: string) {
   });
 }
 
-async function inviteEmployee(req: Request, id: string) {
-  const body = await readBody(req);
-  const subject = typeof body.subject === "string" ? body.subject.trim() : "";
-  const message = typeof body.message === "string" ? body.message.trim() : "";
+function validateInvitationText(subject: string, message: string) {
   if (!subject || subject.length > INVITATION_SUBJECT_LIMIT || /[\r\n\x00]/.test(subject)) {
     throw new HttpError(400, `Enter a subject of up to ${INVITATION_SUBJECT_LIMIT} characters on one line.`);
   }
   if (!message || message.length > INVITATION_MESSAGE_LIMIT) {
     throw new HttpError(400, `Enter a message of up to ${INVITATION_MESSAGE_LIMIT} characters.`);
   }
+}
+
+async function saveInvitationTemplate(req: Request) {
+  const body = await readBody(req);
+  const template = {
+    subject: typeof body.subject === "string" ? body.subject.trim() : "",
+    message: typeof body.message === "string" ? body.message.trim() : "",
+    timecardInstructions: typeof body.timecardInstructions === "string" ? body.timecardInstructions.trim() : "",
+  };
+  validateInvitationText(template.subject, template.message);
+  if (template.timecardInstructions.length > INVITATION_MESSAGE_LIMIT) {
+    throw new HttpError(400, `Enter timecard instructions of up to ${INVITATION_MESSAGE_LIMIT} characters.`);
+  }
+  for (const nonExempt of [true, false]) {
+    const draft = fillInvitationTemplate(template, { fullName: "X".repeat(EMPLOYEE_NAME_LIMIT), nonExempt });
+    if (draft.subject.length > INVITATION_SUBJECT_LIMIT) {
+      throw new HttpError(400, "Shorten the subject to leave room for the employee’s name.");
+    }
+    if (!draft.message || draft.message.length > INVITATION_MESSAGE_LIMIT) {
+      throw new HttpError(400, `After adding any names and timecard instructions, the message must have 1 to ${INVITATION_MESSAGE_LIMIT} characters for all recipients.`);
+    }
+  }
+  await db.insert(invitationTemplates).values({ id: SHARED_TEMPLATE_ID, ...template })
+    .onConflictDoUpdate({ target: invitationTemplates.id, set: template });
+  return json({ invitationTemplate: template });
+}
+
+async function inviteEmployee(req: Request, id: string) {
+  const body = await readBody(req);
+  const subject = typeof body.subject === "string" ? body.subject.trim() : "";
+  const message = typeof body.message === "string" ? body.message.trim() : "";
+  validateInvitationText(subject, message);
   const recipient = cleanEmail(body.email);
   if (!invitationMailConfigured()) throw new HttpError(503, "Microsoft 365 invitation delivery is not configured for this site.");
   await requireIdentity();
@@ -371,7 +407,7 @@ export default async (req: Request) => {
   const method = req.method;
 
   try {
-    if (method === "POST" || method === "PATCH" || method === "DELETE") requireSameOrigin(req);
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) requireSameOrigin(req);
     if (path === "/employee-invite/accept" && method === "POST") return await acceptEmployeeInvite(req);
 
     const user = await authenticate(req, method !== "GET");
@@ -380,6 +416,7 @@ export default async (req: Request) => {
 
     if (path === "/admin-api/employees" && method === "GET") return await listEmployees();
     if (path === "/admin-api/employees" && method === "POST") return await createEmployee(req);
+    if (path === "/admin-api/employees/invitation-template" && method === "PUT") return await saveInvitationTemplate(req);
 
     const inviteMatch = /^\/admin-api\/employees\/([^/]+)\/invite$/.exec(path);
     if (inviteMatch && method === "POST") return await inviteEmployee(req, decodeURIComponent(inviteMatch[1]));

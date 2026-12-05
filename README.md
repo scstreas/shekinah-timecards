@@ -44,6 +44,8 @@ The app replaces the per-employee Excel timecards used for non-exempt staff, and
 2. Invite yourself, accept the email invitation, then give your user the **`admin`** role in the Identity user list. (The first administrator has to be set up there.)
 3. Add everyone else on the **Employees** tab and select **Write invite**. Review or edit the subject and the how-to message before sending. The app sends it from `noreply@shekinahchristian.org` and adds a one-time link to choose a password. The link expires after seven days; sending a new invitation replaces the previous app link.
 
+To change the shared default, open **Employees → Edit invitation template** and select **Save template**. Use `{{name}}` to personalize the subject or message and `{{timecard_instructions}}` to include the optional instructions for non-exempt staff. Changes to an individual invitation do not update the shared template.
+
 For extra safety, the API rejects any account that wasn't created from an invitation (unless it has the `admin` role).
 
 ### Microsoft 365 invitation delivery
