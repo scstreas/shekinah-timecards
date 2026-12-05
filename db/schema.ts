@@ -3,7 +3,7 @@ import { pgTable, serial, text, timestamp, integer, date, numeric, boolean, uniq
 // One row per staff member, keyed by their Netlify Identity user ID.
 // Created when an administrator adds or invites them, or automatically the first time they sign in.
 // Employees added but not yet invited have a temporary ID of the form "pending:<uuid>", which is
-// replaced by their Identity user ID when the invitation is sent (or when they first sign in).
+// replaced by their Identity user ID when they accept an invitation (or first sign in).
 export const employees = pgTable("employees", {
   id: text().primaryKey(),
   email: text().notNull(),
@@ -19,6 +19,21 @@ export const employees = pgTable("employees", {
   // Non-exempt (hourly / overtime-eligible) staff enter weekly timecards and appear on the payroll
   // page. Exempt staff, such as the administrator, don't track hours and are left off payroll.
   nonExempt: boolean("non_exempt").notNull().default(true),
+});
+
+export const employeeInvitations = pgTable("employee_invitations", {
+  employeeId: text("employee_id").primaryKey().references(() => employees.id, { onDelete: "cascade" }),
+  email: text().notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  sentAt: timestamp("sent_at", { withTimezone: true }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
+export const invitationTemplates = pgTable("invitation_templates", {
+  id: integer().primaryKey(),
+  subject: text().notNull(),
+  message: text().notNull(),
+  timecardInstructions: text("timecard_instructions").notNull(),
 });
 
 // A single block of worked time. `clockOut` is null while the employee is clocked in.

@@ -179,8 +179,9 @@ export function LoginScreen({ notice, onSuccess }) {
 }
 
 /** Shown after an invite link (choose name + password) or a password-reset link (new password). */
-export function SetPasswordScreen({ mode, token, onDone }) {
+export function SetPasswordScreen({ mode, token, onDone, onCancel }) {
   const invite = mode === 'invite'
+  const schoolInvite = mode === 'school-invite'
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -193,13 +194,27 @@ export function SetPasswordScreen({ mode, token, onDone }) {
     const next = {}
     if (invite && !name.trim()) next.name = 'Enter your name.'
     if (password.length < 8) next.password = 'Use at least 8 characters.'
+    else if (schoolInvite && new TextEncoder().encode(password).length > 72) next.password = 'Choose a shorter password.'
     else if (password !== confirm) next.confirm = 'Passwords don’t match.'
     setErrors(next)
     if (Object.keys(next).length) return
     setBusy(true)
     setMessage(null)
     try {
-      if (invite) {
+      if (schoolInvite) {
+        const response = await fetch('/employee-invite/accept', {
+          method: 'POST',
+          credentials: 'omit',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token, password }),
+        })
+        if (!response.ok) {
+          const problem = await response.json().catch(() => ({}))
+          setMessage(problem.error || 'The account couldn’t be set up. Please try again.')
+          setBusy(false)
+          return
+        }
+      } else if (invite) {
         await acceptInvite(token, password)
         await updateUser({ data: { full_name: name.trim() } }).catch(() => null)
       } else {
@@ -218,9 +233,11 @@ export function SetPasswordScreen({ mode, token, onDone }) {
 
   return (
     <AuthLayout
-      kicker={invite ? 'Welcome to the team' : 'Account recovery'}
-      title={invite ? 'Set up your account.' : 'Choose a new password.'}
-      intro={invite ? 'Tell us your name and choose a password. You’ll use it to sign in from any device.' : 'Pick a new password for your staff account.'}
+      kicker={invite || schoolInvite ? 'Welcome to the team' : 'Account recovery'}
+      title={invite || schoolInvite ? 'Set up your account.' : 'Choose a new password.'}
+      intro={invite ? 'Tell us your name and choose a password. You’ll use it to sign in from any device.'
+        : schoolInvite ? 'Choose a password for your staff account. You’ll sign in with the email address that received this invitation.'
+          : 'Pick a new password for your staff account.'}
     >
       <form className="sign-in-form" onSubmit={handleSubmit} noValidate>
         {invite && (
@@ -240,11 +257,18 @@ export function SetPasswordScreen({ mode, token, onDone }) {
         </Field>
         <div className="sign-in-actions">
           <button className="primary-button" type="submit" disabled={busy}>
-            {busy ? 'Saving…' : invite ? 'Create account' : 'Save password'} <ArrowRight size={18} aria-hidden="true" />
+            {busy ? 'Saving…' : invite || schoolInvite ? 'Set up account' : 'Save password'} <ArrowRight size={18} aria-hidden="true" />
           </button>
           <Notice tone="error">{message}</Notice>
         </div>
       </form>
+      {onCancel && (
+        <div className="auth-links">
+          <button type="button" className="text-button" onClick={onCancel} disabled={busy}>
+            <ArrowLeft size={15} aria-hidden="true" /> Back to sign in
+          </button>
+        </div>
+      )}
     </AuthLayout>
   )
 }
