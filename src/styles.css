@@ -748,6 +748,15 @@ select, textarea { font: inherit; }
 .employee-form-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .7fr); gap: 12px; }
 .employee-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .employee-form-actions .muted-note { margin: 0; }
+.invitation-composer { display: grid; gap: 12px; }
+.invitation-composer .editor-title, .invitation-composer .muted-note { margin: 0; }
+.invitation-composer .employee-form-actions { margin-top: 0; }
+.invitation-addresses { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; font-size: .82rem; }
+.invitation-addresses div { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.invitation-addresses dt { font-weight: 800; }
+.invitation-addresses dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.invitation-composer textarea { width: 100%; min-height: 160px; padding: 10px 12px; border: 1px solid #cfd6e0; border-radius: 9px; background: var(--white); color: var(--ink); font: inherit; font-weight: 500; line-height: 1.55; resize: vertical; }
+.invitation-composer textarea:focus { border-color: #3a64a0; outline: none; box-shadow: 0 0 0 3px #bccde870; }
 .spacer { flex: 1; }
 .danger-text { color: #a13b34; }
 .employee-table { min-width: 860px; }

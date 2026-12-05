@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Clock3, Mail, Pencil, Plus, Send, Trash2, UserPlus, Users, X } from 'lucide-react'
 import { api } from '../lib/api.js'
+import {
+  defaultInvitationMessage, INVITATION_EXPIRY_DAYS, INVITATION_MESSAGE_LIMIT, INVITATION_SENDER,
+  INVITATION_SUBJECT, INVITATION_SUBJECT_LIMIT,
+} from '../lib/invitation.js'
 import { payrollTotals } from '../lib/pay.js'
 import { displayName, formatFte, formatMoney, formatSalary } from '../lib/format.js'
 import { ErrorBanner } from './ui.jsx'
@@ -8,6 +12,7 @@ import { ErrorBanner } from './ui.jsx'
 const STATUS = {
   not_invited: { label: 'Not invited', className: 'status-open' },
   invited: { label: 'Invite sent', className: 'status-submitted' },
+  invite_expired: { label: 'Invite expired', className: 'status-returned' },
   active: { label: 'Signed up', className: 'status-approved' },
   no_account: { label: 'No sign-in account', className: 'status-returned' },
   unknown: { label: 'Unknown', className: 'status-open' },
@@ -23,7 +28,7 @@ function EmployeeForm({ employee, onSave, onCancel, onDelete, busy }) {
   const [fte, setFte] = useState(fteToPercent(employee?.fte))
   const [active, setActive] = useState(employee?.active ?? true)
   const [nonExempt, setNonExempt] = useState(employee?.nonExempt ?? true)
-  const [sendInvite, setSendInvite] = useState(true)
+  const [writeInvite, setWriteInvite] = useState(true)
 
   const hourly = payrollTotals([], { annualSalary: salary === '' ? null : Number(salary), fte: Number(fte) / 100 }).hourlyRate
 
@@ -35,8 +40,8 @@ function EmployeeForm({ employee, onSave, onCancel, onDelete, busy }) {
       annualSalary: salary === '' ? null : Number(salary),
       fte: Number(fte) / 100,
       nonExempt,
-      ...(isNew ? { sendInvite } : { active }),
-    })
+      ...(isNew ? {} : { active }),
+    }, writeInvite)
   }
 
   return (
@@ -76,8 +81,8 @@ function EmployeeForm({ employee, onSave, onCancel, onDelete, busy }) {
       <div className="employee-form-actions">
         {isNew ? (
           <label className="check-field">
-            <input type="checkbox" checked={sendInvite} onChange={(e) => setSendInvite(e.target.checked)} />
-            <span>Email an invitation now</span>
+            <input type="checkbox" checked={writeInvite} onChange={(e) => setWriteInvite(e.target.checked)} />
+            <span>Write an invitation after saving</span>
           </label>
         ) : (
           <label className="check-field">
@@ -93,7 +98,53 @@ function EmployeeForm({ employee, onSave, onCancel, onDelete, busy }) {
         )}
         <button type="button" className="secondary-button" onClick={onCancel} disabled={busy}>Cancel</button>
         <button type="submit" className="primary-button compact" disabled={busy || !fullName.trim() || !email.trim()}>
-          {busy ? 'Saving…' : isNew ? (sendInvite ? 'Add & send invite' : 'Add employee') : 'Save changes'}
+          {busy ? 'Saving…' : isNew ? (writeInvite ? 'Add & write invite' : 'Add employee') : 'Save changes'}
+        </button>
+      </div>
+    </form>
+  )
+}
+
+function InvitationComposer({ employee, ready, busy, onSend, onCancel }) {
+  const [subject, setSubject] = useState(INVITATION_SUBJECT)
+  const [message, setMessage] = useState(() => defaultInvitationMessage(employee))
+  const [error, setError] = useState('')
+
+  async function send(event) {
+    event.preventDefault()
+    setError('')
+    try { await onSend({ email: employee.email, subject, message }) } catch (err) { setError(err.message) }
+  }
+
+  return (
+    <form className="employee-editor is-new invitation-composer" aria-labelledby="invitation-title" onSubmit={send}>
+      <h3 id="invitation-title" className="editor-title"><Mail size={17} aria-hidden="true" /> Write an invitation</h3>
+      <dl className="invitation-addresses">
+        <div><dt>From</dt><dd>{INVITATION_SENDER}</dd></div>
+        <div><dt>To</dt><dd>{employee.email}</dd></div>
+      </dl>
+      <label className="stack-field">
+        <span>Subject</span>
+        <input type="text" autoFocus value={subject} onChange={(event) => setSubject(event.target.value)} maxLength={INVITATION_SUBJECT_LIMIT} required disabled={busy} />
+      </label>
+      <label className="stack-field">
+        <span>Message</span>
+        <textarea value={message} onChange={(event) => setMessage(event.target.value)} rows={10}
+          maxLength={INVITATION_MESSAGE_LIMIT} aria-describedby="invitation-link-note" required disabled={busy} />
+      </label>
+      <p id="invitation-link-note" className="muted-note">A one-time account setup link is added when you send the invitation. It expires in {INVITATION_EXPIRY_DAYS} days.</p>
+      {!ready && <p className="muted-note" role="status">Microsoft 365 delivery isn’t configured here yet. You can review and edit the template, but can’t send it from this site.</p>}
+      <ErrorBanner message={error} onDismiss={() => setError('')} />
+      <div className="employee-form-actions">
+        <button type="button" className="text-button" disabled={busy} onClick={() => {
+          setSubject(INVITATION_SUBJECT)
+          setMessage(defaultInvitationMessage(employee))
+          setError('')
+        }}>Restore template</button>
+        <span className="spacer" />
+        <button type="button" className="secondary-button" onClick={onCancel} disabled={busy}>Cancel</button>
+        <button type="submit" className="primary-button compact" disabled={!ready || busy || !subject.trim() || !message.trim()}>
+          <Send size={15} aria-hidden="true" /> {busy ? 'Sending…' : 'Send invitation'}
         </button>
       </div>
     </form>
@@ -112,6 +163,7 @@ export default function Employees({ onEnterTime }) {
   const [notice, setNotice] = useState('')
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState(null)
+  const [composing, setComposing] = useState(null)
   const [busy, setBusy] = useState(null)
   const [filter, setFilter] = useState('active')
 
@@ -128,23 +180,34 @@ export default function Employees({ onEnterTime }) {
     try { await fn(); await load() } catch (err) { setError(err.message) } finally { setBusy(null) }
   }
 
-  const add = (values) => run('new', async () => {
+  const add = (values, writeInvite) => run('new', async () => {
     const result = await api('POST', '/admin-api/employees', values)
     setAdding(false)
-    if (result.inviteError) setError(result.inviteError)
-    else setNotice(result.invited ? `Invitation emailed to ${values.email.trim()}.` : `${values.fullName.trim()} was added. Send the invitation when you're ready.`)
+    if (writeInvite) setComposing(result.employee)
+    setNotice(`${result.employee.fullName} was added. ${writeInvite ? 'Review the invitation before sending.' : 'Write an invitation when you’re ready.'}`)
   })
 
   const save = (employee, values) => run(employee.id, async () => {
-    const result = await api('PATCH', `/admin-api/employees/${encodeURIComponent(employee.id)}`, values)
+    await api('PATCH', `/admin-api/employees/${encodeURIComponent(employee.id)}`, values)
     setEditing(null)
-    setNotice(result.reinvited ? `Saved, and a new invitation was emailed to ${values.email.trim()}.` : `Saved ${values.fullName.trim()}.`)
+    const email = values.email.trim().toLowerCase()
+    const writeReplacement = values.active && email !== employee.email.toLowerCase() && ['invited', 'invite_expired'].includes(employee.status)
+    if (writeReplacement) setComposing({ ...employee, ...values, email })
+    setNotice(writeReplacement ? 'Saved. Review the invitation for the new address before sending.' : `Saved ${values.fullName.trim()}.`)
   })
 
-  const invite = (employee) => run(employee.id, async () => {
-    await api('POST', `/admin-api/employees/${encodeURIComponent(employee.id)}/invite`)
-    setNotice(`Invitation emailed to ${employee.email}.`)
-  })
+  async function sendInvitation(draft) {
+    setBusy(composing.id)
+    setNotice('')
+    try {
+      await api('POST', `/admin-api/employees/${encodeURIComponent(composing.id)}/invite`, draft)
+      setComposing(null)
+      setNotice(`Microsoft 365 accepted the invitation for delivery to ${draft.email}.`)
+      await load()
+    } finally {
+      setBusy(null)
+    }
+  }
 
   const remove = (employee) => {
     if (!window.confirm(`Delete ${displayName(employee)}? They haven't been invited yet, so nothing else is affected.`)) return
@@ -167,7 +230,7 @@ export default function Employees({ onEnterTime }) {
             <p className="panel-subtitle">Add staff, set their pay and FTE, and email them an invitation to sign in. You can enter time for non-exempt staff right away, even before inviting them. Only non-exempt staff keep timecards and appear on payroll.</p>
           </div>
           {!adding && (
-            <button type="button" className="primary-button compact" onClick={() => { setAdding(true); setEditing(null) }}>
+            <button type="button" className="primary-button compact" disabled={Boolean(composing || busy)} onClick={() => { setAdding(true); setEditing(null) }}>
               <UserPlus size={16} aria-hidden="true" /> Add employee
             </button>
           )}
@@ -187,9 +250,13 @@ export default function Employees({ onEnterTime }) {
             <button type="button" className="icon-button small" onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} aria-hidden="true" /></button>
           </div>
         )}
+        {composing && (
+          <InvitationComposer key={composing.id} employee={composing} ready={data?.invitationMailConfigured}
+            busy={busy === composing.id} onSend={sendInvitation} onCancel={() => setComposing(null)} />
+        )}
         <ErrorBanner message={error} onDismiss={() => setError('')} />
         {data && !data.identityAvailable && (
-          <p className="muted-note">Sign-in status couldn’t be loaded right now, so invitation status isn’t shown.</p>
+          <p className="muted-note">Some sign-in statuses couldn’t be loaded right now.</p>
         )}
 
         <div className="filter-row employee-filters" role="group" aria-label="Filter employees">
@@ -220,7 +287,7 @@ export default function Employees({ onEnterTime }) {
                 {visible.map((employee) => {
                   const t = payrollTotals([], employee)
                   const status = STATUS[employee.status] ?? STATUS.unknown
-                  const canInvite = employee.active && ['not_invited', 'invited', 'no_account'].includes(employee.status)
+                  const canInvite = employee.active && !employee.isAdmin && ['not_invited', 'invited', 'invite_expired', 'no_account'].includes(employee.status)
                   if (editing === employee.id) {
                     return (
                       <tr key={employee.id} className="is-editing">
@@ -264,8 +331,9 @@ export default function Employees({ onEnterTime }) {
                       <td>
                         <div className="row-actions">
                           {canInvite && (
-                            <button type="button" className="secondary-button small-button" disabled={Boolean(busy)} onClick={() => invite(employee)}>
-                              <Send size={14} aria-hidden="true" /> {busy === employee.id ? 'Sending…' : employee.status === 'invited' ? 'Resend invite' : 'Send invite'}
+                            <button type="button" className="secondary-button small-button" disabled={Boolean(composing || busy)}
+                              onClick={() => { setComposing(employee); setAdding(false); setEditing(null); setNotice('') }}>
+                              <Mail size={14} aria-hidden="true" /> {employee.status === 'invited' || employee.status === 'invite_expired' ? 'Write new invite' : 'Write invite'}
                             </button>
                           )}
                           {onEnterTime && employee.active && employee.nonExempt && (
@@ -273,7 +341,7 @@ export default function Employees({ onEnterTime }) {
                               <Clock3 size={14} aria-hidden="true" /> Enter time
                             </button>
                           )}
-                          <button type="button" className="icon-button small" onClick={() => { setEditing(employee.id); setAdding(false) }} aria-label={`Edit ${displayName(employee)}`} disabled={Boolean(busy)}>
+                          <button type="button" className="icon-button small" onClick={() => { setEditing(employee.id); setAdding(false) }} aria-label={`Edit ${displayName(employee)}`} disabled={Boolean(composing || busy)}>
                             <Pencil size={15} aria-hidden="true" />
                           </button>
                         </div>

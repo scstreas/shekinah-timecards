@@ -4,7 +4,7 @@ A mobile-friendly timecard portal for Shekinah Christian School staff, built wit
 
 - **Sign-in:** Netlify Identity (invite only)
 - **Data:** Netlify Database (managed Postgres) via Drizzle ORM
-- **API:** Netlify Server (`netlify/server/index.ts`, serves `/api/*`), plus a Netlify Function for employee management and invitations (`netlify/functions/employees.ts`, serves `/admin-api/employees`). Invitations and email changes need the Identity operator token, which only Functions receive.
+- **API:** Netlify Server (`netlify/server/index.ts`, serves `/api/*`), plus a Netlify Function for employee management and invitations (`netlify/functions/employees.ts`). Account setup and email changes need the Identity operator token, which only Functions receive.
 
 ## What it does
 
@@ -42,9 +42,15 @@ The app replaces the per-employee Excel timecards used for non-exempt staff, and
 
 1. Open Manage and search for **Identity**. Set registration to **Invite only**.
 2. Invite yourself, accept the email invitation, then give your user the **`admin`** role in the Identity user list. (The first administrator has to be set up there.)
-3. Add everyone else on the **Employees** tab and send their invitation from there. They choose a password from the invitation link.
+3. Add everyone else on the **Employees** tab and select **Write invite**. Review or edit the subject and the how-to message before sending. The app sends it from `noreply@shekinahchristian.org` and adds a one-time link to choose a password. The link expires after seven days; sending a new invitation replaces the previous app link.
 
 For extra safety, the API rejects any account that wasn't created from an invitation (unless it has the `admin` role).
+
+### Microsoft 365 invitation delivery
+
+Invitations sent from the Employees tab use Microsoft Graph. Netlify Identity still handles sign-in and password recovery. Give the Microsoft Entra application send access to `noreply@shekinahchristian.org` with the `Application Mail.Send` role scoped to that mailbox in Exchange Online. Do not also grant unscoped `Mail.Send`, which would expand the app's access. The sender address must be the Graph mailbox's user principal name.
+
+The Netlify Function reads `M365_TENANT_ID`, `M365_CLIENT_ID`, and `M365_CLIENT_SECRET`. Keep the secret in the server-side environment, never in the browser or repository. Previews without these settings can show and edit the template but won't send email. To verify production delivery, send an invitation to a test mailbox, check the sender and message in the inbox, and follow the setup link.
 
 ## Local development
 

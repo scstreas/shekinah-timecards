@@ -4,10 +4,12 @@ import { LoadingScreen, LoginScreen, SetPasswordScreen } from './components/Auth
 import Portal from './components/Portal.jsx'
 import PhoneApp from './phone/PhoneApp.jsx'
 import { api } from './lib/api.js'
+import { INVITATION_HASH_KEY } from './lib/invitation.js'
 import { looksLikePhone, preferredView, rememberView, viewFromPath } from './lib/view.js'
 
 export default function App() {
   const [state, setState] = useState({ phase: 'loading' })
+  const [schoolInvite] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get(INVITATION_HASH_KEY))
   const phaseRef = useRef(state.phase)
   phaseRef.current = state.phase
   // 'phone' (the phone app at /app) or 'full' (the full timecard portal at /).
@@ -59,6 +61,10 @@ export default function App() {
     let cancelled = false
 
     async function start() {
+      if (schoolInvite) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search)
+        return setState({ phase: 'set-password', mode: 'school-invite', token: schoolInvite })
+      }
       // Process invite, password-reset and confirmation links (they arrive as a URL hash).
       try {
         const result = await handleAuthCallback()
@@ -79,10 +85,10 @@ export default function App() {
     const unsubscribe = onAuthChange((event) => {
       // The set-password screen loads the portal itself once the new password is saved.
       if (event === AUTH_EVENTS.LOGIN) enterPortal()
-      if (event === AUTH_EVENTS.LOGOUT) setState({ phase: 'login' })
+      if (event === AUTH_EVENTS.LOGOUT && phaseRef.current !== 'set-password') setState({ phase: 'login' })
     })
     return () => { cancelled = true; unsubscribe() }
-  }, [loadPortal, enterPortal])
+  }, [loadPortal, enterPortal, schoolInvite])
 
   async function handleLogout() {
     await logout().catch(() => null)
@@ -99,7 +105,15 @@ export default function App() {
         <SetPasswordScreen
           mode={state.mode}
           token={state.token}
-          onDone={() => { setState({ phase: 'loading' }); loadPortal() }}
+          onCancel={state.mode === 'school-invite' ? () => setState({ phase: 'login' }) : undefined}
+          onDone={() => {
+            if (state.mode === 'school-invite') {
+              setState({ phase: 'login', notice: 'Your account is ready. Sign in with the email address that received your invitation.' })
+            } else {
+              setState({ phase: 'loading' })
+              loadPortal()
+            }
+          }}
         />
       )
     case 'error':

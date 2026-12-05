@@ -53,7 +53,8 @@ export async function authenticate(req: Request, fresh = false): Promise<AuthUse
   };
 
   // Staff accounts are invite-only. Reject accounts that were created by self sign-up.
-  if (!data?.invited_at && !user.isAdmin) {
+  const acceptedSchoolInvite = data?.app_metadata?.school_timecards_invited === true && Boolean(data?.confirmed_at);
+  if (!data?.invited_at && !acceptedSchoolInvite && !user.isAdmin) {
     throw new HttpError(403, "This account wasn't created from a school invitation. Please contact the school office.");
   }
 
@@ -67,15 +68,16 @@ export function requireAdmin(user: AuthUser) {
 }
 
 type Employee = typeof employees.$inferSelect;
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
  * Moves an employee record (and any hours and approvals already entered for it) to a new Identity
  * user ID. Used when an employee an administrator added (and may have entered time for) is invited
  * or signs in, or when someone whose sign-in account was deleted is invited again.
  */
-export async function rekeyEmployee(person: Employee, identityId: string) {
+export async function rekeyEmployee(person: Employee, identityId: string, transaction?: Transaction) {
   if (person.id === identityId) return;
-  await db.transaction(async (tx) => {
+  const move = async (tx: Transaction) => {
     const [existing] = await tx.select().from(employees).where(eq(employees.id, identityId));
     if (existing) {
       await tx
@@ -108,7 +110,9 @@ export async function rekeyEmployee(person: Employee, identityId: string) {
     await tx.update(weeklyTimecards).set({ employeeId: identityId }).where(eq(weeklyTimecards.employeeId, person.id));
     await tx.update(timecards).set({ employeeId: identityId }).where(eq(timecards.employeeId, person.id));
     await tx.delete(employees).where(eq(employees.id, person.id));
-  });
+  };
+  if (transaction) await move(transaction);
+  else await db.transaction(move);
 }
 
 const knownIds = new Set<string>();
